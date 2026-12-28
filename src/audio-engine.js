@@ -24,6 +24,16 @@ export class StudioAudioEngine {
     this.vocalWorkletNode = null;
     this.pitchNode = null;
 
+    // External Chrome Extension state
+    this.extensionActive = false;
+
+    // Local AI Helper 2-stem audio elements (no_vocals + vocals)
+    this.aiInstEl = null;
+    this.aiVocalEl = null;
+    this.aiInstSrc = null;
+    this.aiVocalSrc = null;
+    this.aiVideoId = '';
+
     // DSP State
     this.state = {
       vocalLevel: 100, // 0 = maximum vocal cut, 100 = original vocals
@@ -82,6 +92,16 @@ export class StudioAudioEngine {
     inputGain.gain.value = 1.0;
     inputGain.channelCount = 2;
     inputGain.channelCountMode = 'explicit';
+
+    // === AI 2-STEM INPUT BUS (Bypasses STFT vocal remover; true AI-separated stems!) ===
+    const aiInstGain = ctx.createGain();
+    aiInstGain.gain.value = 1.0;
+    const aiVocalGain = ctx.createGain();
+    aiVocalGain.gain.value = 0.0;
+    const aiMixBus = ctx.createGain();
+    aiMixBus.gain.value = 1.0;
+    aiInstGain.connect(aiMixBus);
+    aiVocalGain.connect(aiMixBus);
 
     let postVocalNode = inputGain;
     let fallbackNodes = {};
@@ -158,8 +178,14 @@ export class StudioAudioEngine {
       fallbackNodes = { vocalGain };
     }
 
+    // Merge STFT/DSP path and AI 2-stem path into shared Pitch -> EQ -> Normalizer chain
+    const prePitchSum = ctx.createGain();
+    prePitchSum.gain.value = 1.0;
+    postVocalNode.connect(prePitchSum);
+    aiMixBus.connect(prePitchSum);
+
     // === PITCH SHIFTER ===
-    let postPitchNode = postVocalNode;
+    let postPitchNode = prePitchSum;
     if (this.pitchWorkletLoaded) {
       this.pitchNode = new AudioWorkletNode(ctx, 'pitch-shifter-processor', {
         numberOfInputs: 1,
@@ -168,7 +194,7 @@ export class StudioAudioEngine {
         channelCountMode: 'explicit',
         outputChannelCount: [2],
       });
-      postVocalNode.connect(this.pitchNode);
+      prePitchSum.connect(this.pitchNode);
       postPitchNode = this.pitchNode;
     }
 
@@ -309,6 +335,8 @@ export class StudioAudioEngine {
 
     this.nodes = {
       inputGain,
+      aiInstGain,
+      aiVocalGain,
       ...fallbackNodes,
       eqLow,
       eqMid,
@@ -355,7 +383,139 @@ export class StudioAudioEngine {
       this.captureStream.getTracks().forEach((t) => t.stop());
       this.captureStream = null;
     }
+    this.stopAiStems();
     this.sourceType = 'none';
+  }
+
+  #ensureAiAudioElements() {
+    if (this.aiInstEl && this.aiVocalEl) return;
+    this.aiInstEl = document.createElement('audio');
+    this.aiInstEl.crossOrigin = 'anonymous';
+    this.aiInstEl.preload = 'auto';
+    this.aiInstEl.style.display = 'none';
+    document.body.appendChild(this.aiInstEl);
+
+    this.aiVocalEl = document.createElement('audio');
+    this.aiVocalEl.crossOrigin = 'anonymous';
+    this.aiVocalEl.preload = 'auto';
+    this.aiVocalEl.style.display = 'none';
+    document.body.appendChild(this.aiVocalEl);
+
+    this.aiInstSrc = this.ctx.createMediaElementSource(this.aiInstEl);
+    this.aiVocalSrc = this.ctx.createMediaElementSource(this.aiVocalEl);
+    this.aiInstSrc.connect(this.nodes.aiInstGain);
+    this.aiVocalSrc.connect(this.nodes.aiVocalGain);
+  }
+
+  async loadAiStems(videoId, instUrl, vocalUrl, startSeconds = 0, rate = 1.0) {
+    await this.ensureContext();
+    if (this.sourceNode) {
+      try {
+        this.sourceNode.disconnect();
+      } catch {}
+      this.sourceNode = null;
+    }
+    if (this.captureStream) {
+      this.captureStream.getTracks().forEach((t) => t.stop());
+      this.captureStream = null;
+    }
+
+    this.#ensureAiAudioElements();
+    this.aiVideoId = videoId;
+    this.sourceType = 'ai';
+    this.channelCount = 2;
+
+    this.aiInstEl.pause();
+    this.aiVocalEl.pause();
+    this.aiInstEl.src = instUrl;
+    this.aiVocalEl.src = vocalUrl;
+    this.aiInstEl.playbackRate = rate;
+    this.aiVocalEl.playbackRate = rate;
+
+    const waitReady = (el) =>
+      new Promise((resolve, reject) => {
+        const onCanPlay = () => {
+          cleanup();
+          resolve();
+        };
+        const onErr = () => {
+          cleanup();
+          reject(new Error('ไม่สามารถโหลดไฟล์เสียง AI จาก Local Helper ได้'));
+        };
+        const cleanup = () => {
+          el.removeEventListener('canplay', onCanPlay);
+          el.removeEventListener('error', onErr);
+        };
+        el.addEventListener('canplay', onCanPlay);
+        el.addEventListener('error', onErr);
+        el.load();
+      });
+
+    await Promise.all([waitReady(this.aiInstEl), waitReady(this.aiVocalEl)]);
+
+    const safeStart = Math.max(0, Number(startSeconds) || 0);
+    this.aiInstEl.currentTime = safeStart;
+    this.aiVocalEl.currentTime = safeStart;
+
+    this.#applyAllParams();
+    await Promise.all([
+      this.aiInstEl.play().catch(() => {}),
+      this.aiVocalEl.play().catch(() => {}),
+    ]);
+    this.onStateChange?.(this.getStatus());
+  }
+
+  syncAiPlayback(targetSeconds, shouldPlay, rate = 1.0) {
+    if (this.sourceType !== 'ai' || !this.aiInstEl || !this.aiVocalEl) return;
+
+    if (Math.abs(this.aiInstEl.playbackRate - rate) > 0.01) {
+      this.aiInstEl.playbackRate = rate;
+      this.aiVocalEl.playbackRate = rate;
+    }
+
+    if (shouldPlay) {
+      if (this.aiInstEl.paused) this.aiInstEl.play().catch(() => {});
+      if (this.aiVocalEl.paused) this.aiVocalEl.play().catch(() => {});
+      if (typeof targetSeconds === 'number' && !Number.isNaN(targetSeconds)) {
+        const driftInst = Math.abs(this.aiInstEl.currentTime - targetSeconds);
+        const driftVox = Math.abs(this.aiVocalEl.currentTime - targetSeconds);
+        if (driftInst > 0.22 || driftVox > 0.22) {
+          this.aiInstEl.currentTime = targetSeconds;
+          this.aiVocalEl.currentTime = targetSeconds;
+        }
+      }
+    } else {
+      if (!this.aiInstEl.paused) this.aiInstEl.pause();
+      if (!this.aiVocalEl.paused) this.aiVocalEl.pause();
+    }
+  }
+
+  seekAiStems(seconds) {
+    if (this.sourceType !== 'ai' || !this.aiInstEl || !this.aiVocalEl) return;
+    const t = Math.max(0, Number(seconds) || 0);
+    this.aiInstEl.currentTime = t;
+    this.aiVocalEl.currentTime = t;
+  }
+
+  stopAiStems() {
+    if (this.aiInstEl) {
+      this.aiInstEl.pause();
+      this.aiInstEl.removeAttribute('src');
+    }
+    if (this.aiVocalEl) {
+      this.aiVocalEl.pause();
+      this.aiVocalEl.removeAttribute('src');
+    }
+    this.aiVideoId = '';
+    if (this.sourceType === 'ai') {
+      this.sourceType = 'none';
+      this.onStateChange?.(this.getStatus());
+    }
+  }
+
+  setExternalExtensionActive(active) {
+    this.extensionActive = Boolean(active);
+    this.onStateChange?.(this.getStatus());
   }
 
   async activateTabCapture(stream) {
@@ -473,11 +633,15 @@ export class StudioAudioEngine {
       micEcho,
     } = this.state;
 
-    // 1. STFT Spectral Vocal Remover (or Mid/Side fallback)
+    // 1. Vocal Level (AI 2-stem true volume OR STFT Spectral Vocal Remover)
     const vNorm = Math.max(0, Math.min(1, Number(vocalLevel) / 100));
     const cutAmount = 1 - vNorm;
     const aggr =
       cutMode === 'ultra' ? 1.9 : cutMode === 'deep' ? 1.35 : 0.7;
+
+    if (this.nodes.aiVocalGain) {
+      this.nodes.aiVocalGain.gain.setTargetAtTime(vNorm, now, 0.025);
+    }
 
     if (this.vocalWorkletNode) {
       this.vocalWorkletNode.parameters
@@ -507,8 +671,8 @@ export class StudioAudioEngine {
     this.nodes.normalizerWet.gain.setTargetAtTime(normalizer ? 1 : 0, now, 0.04);
     this.nodes.normalizerBypass.gain.setTargetAtTime(normalizer ? 0 : 1, now, 0.04);
 
-    // 5. Music volume (+20% subtle makeup when vocals are cut so backing music stays full under mic)
-    const vocalCutMakeup = 1.0 + cutAmount * 0.22;
+    // 5. Music volume (no extra makeup needed for true AI instrumental; +22% makeup for STFT cut)
+    const vocalCutMakeup = this.sourceType === 'ai' ? 1.0 : 1.0 + cutAmount * 0.22;
     this.nodes.musicMaster.gain.setTargetAtTime(
       Math.max(0, Math.min(1.8, (Number(musicVolume) / 100) * vocalCutMakeup)),
       now,
@@ -545,8 +709,8 @@ export class StudioAudioEngine {
 
   getStatus() {
     return {
-      active: this.sourceType !== 'none',
-      sourceType: this.sourceType,
+      active: this.sourceType !== 'none' || this.extensionActive,
+      sourceType: this.extensionActive ? 'extension' : this.sourceType,
       channelCount: this.channelCount,
       spectralVocalRemover: this.vocalWorkletLoaded,
       pitchSupported: this.pitchWorkletLoaded,

@@ -165,11 +165,14 @@
             </div>
 
             <div class="mixer-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="btn-connect-ai" title="เชื่อมต่อ Local AI Helper (Demucs) บนเครื่องเพื่อตัดเสียงร้องเนียน 99% บนหน้าเดียว">
+                เชื่อม AI ตัดเสียง 99%
+              </button>
               <button type="button" class="btn btn-emerald btn-sm" id="btn-enable-dsp">
-                เชื่อมต่อระบบตัดเสียงร้อง
+                ตัดเสียงบนเว็บ
               </button>
               <button type="button" class="btn btn-danger btn-sm hidden" id="btn-disable-dsp">
-                ปิดระบบดึงเสียง
+                ปิดระบบเสียง
               </button>
               <label class="btn btn-secondary btn-sm" for="local-file-input">
                 เปิดไฟล์ MP3/MP4
@@ -180,6 +183,9 @@
                   class="visually-hidden"
                 />
               </label>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-open-tools-guide">
+                ติดตั้งตัวช่วยหน้าเดียว
+              </button>
             </div>
           </div>
 
@@ -188,12 +194,17 @@
           </div>
 
           <div class="mixer-body">
+            <div class="mixer-notice hidden" id="ai-progress-banner">
+              <span id="ai-progress-text">AI Demucs กำลังเตรียมแยกเสียงร้อง...</span>
+              <progress id="ai-progress-bar" max="100" value="0" style="width: 140px"></progress>
+            </div>
+
             <div class="mixer-notice" id="dsp-hint-banner">
-              <span>
-                <strong>ยังไม่เชื่อมต่อระบบเสียง:</strong> ขณะนี้เล่นแบบ YouTube ปกติ (ปรับได้เฉพาะความเร็ว Tempo) — กด <strong>"เชื่อมต่อระบบตัดเสียงร้อง"</strong> (ทำ 2 ขั้นตอนง่าย ๆ บน Chrome/Edge) เพื่อให้ตัดเสียงร้อง ปรับคีย์ และปรับ EQ ทำงานได้จริง หรือเลือกไฟล์ MP3/MP4 จากเครื่อง
+              <span id="dsp-hint-text">
+                <strong>เลือกโหมดตัดเสียงร้อง:</strong> (1) <strong>AI บนเครื่อง</strong> ตัดเนียน 99% หน้าเดียวดนตรีอยู่ครบ, (2) <strong>Chrome Extension</strong> ตัดเสียงหน้าเดียวทันที, หรือ (3) <strong>ตัดเสียงบนเว็บ</strong> แบบไม่ต้องลงอะไร (2 แท็บ / ไฟล์ MP3-MP4)
               </span>
               <button type="button" class="btn btn-emerald btn-sm" id="btn-how-dsp">
-                เริ่มเชื่อมต่อเสียง
+                เชื่อมต่อเสียง
               </button>
             </div>
 
@@ -768,6 +779,66 @@
             <button type="submit" class="btn btn-primary">เข้าห้องรีโมต &amp; ไมค์</button>
           </div>
         </form>
+      </div>
+    </dialog>
+
+    <dialog id="companion-tools-dialog" closedby="any" aria-labelledby="tools-dialog-title">
+      <div class="dialog-body">
+        <div class="dialog-head">
+          <h1 id="tools-dialog-title">ตัวช่วยใช้งานหน้าเดียว (Extension &amp; AI 99%)</h1>
+          <form method="dialog">
+            <button type="submit" class="btn btn-ghost btn-sm" aria-label="ปิดหน้าต่าง">✕</button>
+          </form>
+        </div>
+
+        <div class="wizard-step">
+          <div class="wizard-step-head">
+            <span>1. Local AI Helper (Demucs) — ตัดเสียงร้องเนียน 99% หน้าเดียว</span>
+            <span class="engine-badge" id="tools-ai-badge">ยังไม่เชื่อมต่อ</span>
+          </div>
+          <p>
+            แยกเสียงร้องกับดนตรีเป็น 2 แทร็กแท้ ๆ (กลอง สแนร์ กีตาร์ เบส อยู่ครบ 100%) พร้อมแยกเพลงถัดไปในคิวรอไว้ล่วงหน้าอัตโนมัติ:
+          </p>
+          <ol class="step-list">
+            <li>ดาวน์โหลดโฟลเดอร์ <code>local-ai-helper</code> จาก GitHub (ต้องมี Python 3.10+ และ FFmpeg)</li>
+            <li>รัน <code>start.bat</code> (Windows) หรือ <code>./start.sh</code> (Mac/Linux)</li>
+            <li>กลับมาที่หน้านี้แล้วกดปุ่ม <strong>"เชื่อม AI ตัดเสียง 99%"</strong></li>
+          </ol>
+          <div>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-tools-probe-ai">
+              ตรวจหา AI Helper บนเครื่อง (127.0.0.1:8765)
+            </button>
+          </div>
+        </div>
+
+        <div class="wizard-step">
+          <div class="wizard-step-head">
+            <span>2. Chrome Extension — ตัดเสียง/ปรับคีย์หน้าเดียว ไม่ต้องเปิด 2 แท็บ</span>
+            <span class="engine-badge" id="tools-ext-badge">ยังไม่ตรวจพบ</span>
+          </div>
+          <p>
+            เปิดใช้ด่วนบนหน้าเดียว ไม่ต้องลง Python หรือ AI:
+          </p>
+          <ol class="step-list">
+            <li>ดาวน์โหลดโฟลเดอร์ <code>chrome-extension</code> จาก GitHub</li>
+            <li>เปิด <code>chrome://extensions</code> → เปิด <strong>Developer mode</strong> → กด <strong>Load unpacked</strong> → เลือกโฟลเดอร์ <code>chrome-extension</code></li>
+            <li>คลิกไอคอน <strong>StageVox Studio</strong> มุมขวาบนของ Chrome แล้วกดเปิดประมวลผลเสียงบนแท็บนี้ได้เลย</li>
+          </ol>
+        </div>
+
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap">
+          <a
+            href="https://github.com/empire0077/stagevox-karaoke"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn btn-secondary btn-sm"
+          >
+            ดาวน์โหลดจาก GitHub ↗
+          </a>
+          <form method="dialog">
+            <button type="submit" class="btn btn-secondary btn-sm">ปิด</button>
+          </form>
+        </div>
       </div>
     </dialog>
 

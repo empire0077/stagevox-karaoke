@@ -28,6 +28,13 @@ import {
 } from './firebase.js';
 import { StudioAudioEngine } from './audio-engine.js';
 import { startMobileMic, watchRoomMics } from './webrtc-mic.js';
+import {
+  probeAiHelper,
+  requestAiSeparate,
+  getAiStatus,
+  getAiStemUrls,
+  initExtensionBridge,
+} from './companions.js';
 
 // ==================== UTILITIES ====================
 function escapeHtml(str) {
@@ -151,6 +158,15 @@ const appState = {
   mobileMic: null,
   mobileMicMuted: false,
 
+  // Companion Local AI Helper (Demucs) & Chrome Extension bridge
+  aiHelperConnected: false,
+  aiHelperInfo: null,
+  aiPollTimer: null,
+  aiSyncTimer: null,
+  aiPreRequested: new Set(),
+  extInstalled: false,
+  extCapturing: false,
+
   // Drag reorder state
   draggedItemId: null,
 };
@@ -184,9 +200,14 @@ const dom = {
   // Mixer
   engineBadge: document.getElementById('engine-badge'),
   dspHintBanner: document.getElementById('dsp-hint-banner'),
+  dspHintText: document.getElementById('dsp-hint-text'),
   dspControlsGrid: document.getElementById('dsp-controls-grid'),
+  btnConnectAi: document.getElementById('btn-connect-ai'),
   btnEnableDsp: document.getElementById('btn-enable-dsp'),
   btnDisableDsp: document.getElementById('btn-disable-dsp'),
+  aiProgressBanner: document.getElementById('ai-progress-banner'),
+  aiProgressText: document.getElementById('ai-progress-text'),
+  aiProgressBar: document.getElementById('ai-progress-bar'),
   localFileInput: document.getElementById('local-file-input'),
   spectrumCanvas: document.getElementById('spectrum-canvas'),
   micCountBadge: document.getElementById('mic-count-badge'),
@@ -260,6 +281,9 @@ const dom = {
   dspStep2Card: document.getElementById('dsp-step-2-card'),
   dspStep2Badge: document.getElementById('dsp-step-2-badge'),
   dspConnectError: document.getElementById('dsp-connect-error'),
+  companionToolsDialog: document.getElementById('companion-tools-dialog'),
+  toolsAiBadge: document.getElementById('tools-ai-badge'),
+  toolsExtBadge: document.getElementById('tools-ext-badge'),
   authRequiredDialog: document.getElementById('auth-required-dialog'),
   authReqTitle: document.getElementById('auth-req-title'),
   authReqMessage: document.getElementById('auth-req-message'),
@@ -579,6 +603,7 @@ async function attachToRoom(roomCode) {
         .sort((a, b) => Number(a.order || 0) - Number(b.order || 0));
       renderQueue();
       syncNextMetaToCompanion();
+      preQueueNextSongsForAi();
 
       // Auto-start first song if host stage is idle and a song arrives
       if (
@@ -981,8 +1006,205 @@ function openCompanionPlayerWindow() {
   return win;
 }
 
+// ==================== LOCAL AI HELPER & CHROME EXTENSION SYNC ====================
+let extBridge = null;
+
+function pushParamsToExtension(partial) {
+  if (appState.extCapturing && extBridge) {
+    extBridge.sendParams(partial);
+  }
+}
+
+function updateCompanionBadges() {
+  if (appState.aiHelperConnected) {
+    const dev = (appState.aiHelperInfo?.device || 'cpu').toUpperCase();
+    dom.toolsAiBadge.textContent = `✓ เชื่อมต่อแล้ว (${dev})`;
+    dom.toolsAiBadge.classList.add('active');
+    dom.btnConnectAi.textContent = `AI 99% พร้อม (${dev})`;
+    dom.btnConnectAi.classList.remove('btn-primary');
+    dom.btnConnectAi.classList.add('btn-emerald');
+  } else {
+    dom.toolsAiBadge.textContent = 'ยังไม่เชื่อมต่อ';
+    dom.toolsAiBadge.classList.remove('active');
+    dom.btnConnectAi.textContent = 'เชื่อม AI ตัดเสียง 99%';
+    dom.btnConnectAi.classList.remove('btn-emerald');
+    dom.btnConnectAi.classList.add('btn-primary');
+  }
+
+  if (appState.extCapturing) {
+    dom.toolsExtBadge.textContent = '✓ กำลังประมวลผลหน้าเดียว';
+    dom.toolsExtBadge.classList.add('active');
+  } else if (appState.extInstalled) {
+    dom.toolsExtBadge.textContent = '✓ ติดตั้งแล้ว (คลิกไอคอน Chrome)';
+    dom.toolsExtBadge.classList.add('active');
+  } else {
+    dom.toolsExtBadge.textContent = 'ยังไม่ตรวจพบ';
+    dom.toolsExtBadge.classList.remove('active');
+  }
+}
+
+async function connectLocalAiHelper(silent = false) {
+  const res = await probeAiHelper(silent ? 1400 : 2500);
+  appState.aiHelperConnected = Boolean(res.connected);
+  appState.aiHelperInfo = res.connected ? res : null;
+  updateCompanionBadges();
+
+  if (res.connected) {
+    if (!silent) {
+      showToast(
+        `เชื่อมต่อ Local AI Helper สำเร็จ (${String(res.device || 'cpu').toUpperCase()} • ${res.model})`,
+        'success'
+      );
+    }
+    preQueueNextSongsForAi();
+    if (appState.currentTrack?.videoId && !appState.currentTrack.isLocal) {
+      prepareAiStemsForTrack(appState.currentTrack);
+    }
+    return true;
+  }
+
+  if (!silent) {
+    showToast(
+      'ยังไม่พบ Local AI Helper บนเครื่อง (http://127.0.0.1:8765) — ดูวิธีรันในหน้าต่างตัวช่วยได้เลย',
+      'error'
+    );
+    dom.companionToolsDialog.showModal();
+  }
+  return false;
+}
+
+function preQueueNextSongsForAi() {
+  if (!appState.aiHelperConnected || appState.mode !== 'host') return;
+  const upcoming = appState.queue.slice(0, 2);
+  upcoming.forEach((item) => {
+    if (!item?.videoId || appState.aiPreRequested.has(item.videoId)) return;
+    appState.aiPreRequested.add(item.videoId);
+    requestAiSeparate(item.videoId, false).catch(() => {
+      appState.aiPreRequested.delete(item.videoId);
+    });
+  });
+}
+
+function clearAiTrackTimers() {
+  if (appState.aiPollTimer) {
+    clearInterval(appState.aiPollTimer);
+    appState.aiPollTimer = null;
+  }
+  if (appState.aiSyncTimer) {
+    clearInterval(appState.aiSyncTimer);
+    appState.aiSyncTimer = null;
+  }
+}
+
+async function prepareAiStemsForTrack(track) {
+  clearAiTrackTimers();
+  audioEngine.stopAiStems();
+  if (appState.ytReady && appState.ytPlayer?.unMute) {
+    try {
+      appState.ytPlayer.unMute();
+    } catch {}
+  }
+
+  if (!appState.aiHelperConnected || !track?.videoId || track.isLocal) {
+    dom.aiProgressBanner.classList.add('hidden');
+    return;
+  }
+
+  const targetVideoId = track.videoId;
+  dom.aiProgressBanner.classList.remove('hidden');
+  dom.aiProgressText.textContent = 'AI Demucs กำลังเตรียมแยกเสียงร้อง 100%...';
+  dom.aiProgressBar.value = 10;
+
+  try {
+    await requestAiSeparate(targetVideoId, true);
+  } catch {
+    dom.aiProgressBanner.classList.add('hidden');
+    return;
+  }
+
+  const pollOnce = async () => {
+    if (appState.currentTrack?.videoId !== targetVideoId) {
+      clearAiTrackTimers();
+      return;
+    }
+    try {
+      const st = await getAiStatus(targetVideoId);
+      dom.aiProgressBar.value = Number(st.progress || 0);
+      dom.aiProgressText.textContent = st.message || 'AI กำลังแยกเสียงร้อง...';
+
+      if (st.status === 'ready') {
+        clearInterval(appState.aiPollTimer);
+        appState.aiPollTimer = null;
+
+        let currentSec = 0;
+        if (appState.ytReady && appState.ytPlayer?.getCurrentTime) {
+          try {
+            currentSec = Number(appState.ytPlayer.getCurrentTime() || 0);
+          } catch {}
+        }
+
+        const { instUrl, vocalUrl } = getAiStemUrls(targetVideoId);
+        // Mute YouTube video on THIS SAME PAGE and play true AI 2-stems locked to video!
+        if (appState.ytReady && appState.ytPlayer?.mute) {
+          try {
+            appState.ytPlayer.mute();
+          } catch {}
+        }
+
+        await audioEngine.loadAiStems(
+          targetVideoId,
+          instUrl,
+          vocalUrl,
+          currentSec,
+          appState.tempo
+        );
+        setVocalLevel(
+          typeof track.preferredVocalLevel === 'number' ? track.preferredVocalLevel : 0
+        );
+
+        dom.aiProgressText.textContent =
+          '✓ AI Demucs ทำงานอยู่ (หน้าเดียว): ดนตรีเต็ม 100% แยกแทร็กเสียงร้องอิสระ';
+        dom.aiProgressBar.value = 100;
+
+        // Keep AI 2-stems tightly synced with the muted YouTube video
+        appState.aiSyncTimer = setInterval(() => {
+          if (appState.currentTrack?.videoId !== targetVideoId) {
+            clearAiTrackTimers();
+            return;
+          }
+          if (appState.ytReady && appState.ytPlayer?.getCurrentTime) {
+            try {
+              const t = Number(appState.ytPlayer.getCurrentTime() || 0);
+              const ytState = appState.ytPlayer.getPlayerState?.();
+              const playing = ytState === 1;
+              audioEngine.syncAiPlayback(t, playing, appState.tempo);
+            } catch {}
+          }
+        }, 350);
+
+        showToast('AI แยกเสียงร้องเสร็จแล้ว! ดนตรีเต็ม 100% ร้องได้เลย', 'success');
+      } else if (st.status === 'error') {
+        clearInterval(appState.aiPollTimer);
+        appState.aiPollTimer = null;
+        dom.aiProgressText.textContent = `AI แยกเสียงไม่สำเร็จ: ${st.error || 'เกิดข้อผิดพลาด'}`;
+      }
+    } catch {
+      // Transient local poll error
+    }
+  };
+
+  await pollOnce();
+  if (appState.currentTrack?.videoId === targetVideoId && audioEngine.sourceType !== 'ai') {
+    appState.aiPollTimer = setInterval(pollOnce, 1200);
+  }
+}
+
 function startTrackOnStage(track) {
   appState.currentTrack = track;
+  clearAiTrackTimers();
+  audioEngine.stopAiStems();
+  dom.aiProgressBanner.classList.add('hidden');
+
   dom.stageEmpty.classList.add('hidden');
   dom.nowPlayingTitle.textContent = track.title || 'Untitled';
   dom.nowPlayingSub.textContent = `${track.artist || 'YouTube'}${
@@ -1020,6 +1242,9 @@ function startTrackOnStage(track) {
       tempo: appState.tempo,
     });
   } else if (appState.ytReady && appState.ytPlayer) {
+    try {
+      appState.ytPlayer.unMute();
+    } catch {}
     appState.ytPlayer.loadVideoById(track.videoId);
     try {
       appState.ytPlayer.setPlaybackRate(appState.tempo);
@@ -1030,6 +1255,12 @@ function startTrackOnStage(track) {
 
   appState.isPlaying = true;
   updateRoomNowPlaying(track);
+
+  // If Local AI Helper is connected, automatically separate & switch to true 2-stem AI audio!
+  if (appState.aiHelperConnected && !appState.companionConnected) {
+    prepareAiStemsForTrack(track);
+    preQueueNextSongsForAi();
+  }
 }
 
 async function playNextFromQueue() {
@@ -1069,8 +1300,14 @@ function togglePlayPause() {
   if (appState.ytReady && appState.ytPlayer) {
     if (appState.isPlaying) {
       appState.ytPlayer.pauseVideo();
+      audioEngine.syncAiPlayback(null, false, appState.tempo);
     } else {
       appState.ytPlayer.playVideo();
+      audioEngine.syncAiPlayback(
+        appState.ytPlayer.getCurrentTime?.() || 0,
+        true,
+        appState.tempo
+      );
     }
   }
 }
@@ -1089,6 +1326,7 @@ function replayCurrentTrack() {
   if (appState.ytReady && appState.ytPlayer) {
     appState.ytPlayer.seekTo(0, true);
     appState.ytPlayer.playVideo();
+    audioEngine.seekAiStems(0);
   }
 }
 
@@ -1098,14 +1336,23 @@ let lastStandbyWarnTs = 0;
 function warnIfDspStandby(openWizard = false) {
   if (audioEngine.getStatus().active) return false;
   if (openWizard) {
-    openDspConnectWizard();
+    if (appState.extInstalled) {
+      showToast(
+        'ตรวจพบ StageVox Chrome Extension แล้ว! คลิกไอคอน SV มุมขวาบนของ Chrome เพื่อเปิดตัดเสียงร้องบนหน้านี้ทันที',
+        'success'
+      );
+    } else {
+      openDspConnectWizard();
+    }
     return true;
   }
   const now = Date.now();
   if (now - lastStandbyWarnTs > 3500) {
     lastStandbyWarnTs = now;
     showToast(
-      'กรุณากด "เชื่อมต่อระบบตัดเสียงร้อง" ด้านบนก่อน ปุ่มตัดเสียงร้อง/คีย์/EQ จึงจะทำงานกับเสียง YouTube ได้ครับ',
+      appState.extInstalled
+        ? 'คลิกไอคอน StageVox Chrome Extension มุมขวาบนเพื่อเปิดตัดเสียงหน้าเดียว หรือกด "เชื่อม AI ตัดเสียง 99%"'
+        : 'กรุณากด "เชื่อม AI ตัดเสียง 99%" หรือ "ตัดเสียงบนเว็บ" ด้านบนก่อนครับ',
       'error'
     );
   }
@@ -1189,6 +1436,7 @@ function setVocalLevel(val) {
   dom.sliderVocal.value = String(clamped);
   dom.valVocal.textContent = `${clamped}%`;
   audioEngine.setParam('vocalLevel', clamped);
+  pushParamsToExtension({ vocalLevel: clamped });
 
   document.querySelectorAll('[data-vocal]').forEach((btn) => {
     btn.classList.toggle('active', Number(btn.dataset.vocal) === clamped);
@@ -1200,6 +1448,7 @@ function setPitchSemitones(val) {
   dom.sliderPitch.value = String(clamped);
   dom.valPitch.textContent = `${clamped > 0 ? '+' : ''}${clamped} st`;
   audioEngine.setParam('semitones', clamped);
+  pushParamsToExtension({ semitones: clamped });
 }
 
 function setTempoRate(rate) {
@@ -1220,6 +1469,7 @@ function setTempoRate(rate) {
     try {
       appState.ytPlayer.setPlaybackRate(clamped);
     } catch {}
+    audioEngine.syncAiPlayback(null, appState.isPlaying, clamped);
   }
 }
 
@@ -1233,6 +1483,7 @@ function setEqValues(low, mid, high, presetName = null) {
   audioEngine.setParam('eqLow', low);
   audioEngine.setParam('eqMid', mid);
   audioEngine.setParam('eqHigh', high);
+  pushParamsToExtension({ eqLow: low, eqMid: mid, eqHigh: high });
 
   document.querySelectorAll('[data-eq]').forEach((btn) => {
     btn.classList.toggle('active', presetName !== null && btn.dataset.eq === presetName);
@@ -1241,17 +1492,26 @@ function setEqValues(low, mid, high, presetName = null) {
 
 audioEngine.onStateChange = (status) => {
   if (status.active) {
-    dom.engineBadge.textContent =
-      status.sourceType === 'tab'
-        ? `Audio Engine: ทำงานสด (${status.channelCount >= 2 ? 'Stereo' : 'Mono'})`
-        : 'Audio Engine: ไฟล์เครื่อง (Stereo)';
+    if (status.sourceType === 'ai') {
+      dom.engineBadge.textContent = 'AI Demucs 99%: แยกเสียงแท้ (หน้าเดียว)';
+    } else if (status.sourceType === 'extension') {
+      dom.engineBadge.textContent = 'Chrome Extension: ทำงานหน้าเดียว';
+    } else if (status.sourceType === 'tab') {
+      dom.engineBadge.textContent = `Audio Engine: ทำงานสด (${status.channelCount >= 2 ? 'Stereo' : 'Mono'})`;
+    } else {
+      dom.engineBadge.textContent = 'Audio Engine: ไฟล์เครื่อง (Stereo)';
+    }
     dom.engineBadge.classList.add('active');
     dom.dspControlsGrid.classList.add('active-dsp');
     dom.btnEnableDsp.classList.add('hidden');
     dom.btnDisableDsp.classList.remove('hidden');
     dom.dspHintBanner.classList.add('hidden');
   } else {
-    dom.engineBadge.textContent = 'โหมด YouTube ปกติ (ยังไม่เชื่อมเสียง)';
+    dom.engineBadge.textContent = appState.aiHelperConnected
+      ? 'AI พร้อมแยกเสียง (เลือกเพลงเลย)'
+      : appState.extInstalled
+        ? 'Extension พร้อม (คลิกไอคอน SV)'
+        : 'โหมด YouTube ปกติ';
     dom.engineBadge.classList.remove('active');
     dom.dspControlsGrid.classList.remove('active-dsp');
     dom.btnEnableDsp.classList.remove('hidden');
@@ -1261,6 +1521,7 @@ audioEngine.onStateChange = (status) => {
     dom.captureMirrorVideo.srcObject = null;
   }
   updateDspWizardUI();
+  updateCompanionBadges();
 
   const micCount = status.connectedMics.length;
   dom.micCountBadge.textContent = `เชื่อมต่อ ${micCount} ไมค์`;
@@ -1794,6 +2055,19 @@ function bindEvents() {
     openCompanionPlayerWindow();
   });
 
+  // Local AI Helper & Companion Tools Guide
+  dom.btnConnectAi.addEventListener('click', () => connectLocalAiHelper(false));
+  document.getElementById('btn-open-tools-guide').addEventListener('click', () => {
+    updateCompanionBadges();
+    dom.companionToolsDialog.showModal();
+  });
+  document.getElementById('btn-tools-probe-ai').addEventListener('click', async () => {
+    const ok = await connectLocalAiHelper(false);
+    if (ok && dom.companionToolsDialog.open) {
+      dom.companionToolsDialog.close();
+    }
+  });
+
   // Audio Engine 2-step wizard activation
   dom.btnEnableDsp.addEventListener('click', openDspConnectWizard);
   document.getElementById('btn-how-dsp').addEventListener('click', openDspConnectWizard);
@@ -1804,8 +2078,18 @@ function bindEvents() {
     runDspStep2Capture();
   });
   dom.btnDisableDsp.addEventListener('click', () => {
+    clearAiTrackTimers();
+    if (appState.extCapturing && extBridge) {
+      extBridge.stopCapture();
+    }
     audioEngine.deactivate();
-    showToast('ปิดระบบดึงเสียงแท็บแล้ว');
+    dom.aiProgressBanner.classList.add('hidden');
+    if (appState.ytReady && appState.ytPlayer?.unMute) {
+      try {
+        appState.ytPlayer.unMute();
+      } catch {}
+    }
+    showToast('ปิดระบบประมวลผลเสียงแล้ว');
   });
 
   // Local MP3/MP4 karaoke file drop / picker
@@ -1822,7 +2106,7 @@ function bindEvents() {
     });
     await audioEngine.activateMediaElement(dom.localMediaPlayer);
     await dom.localMediaPlayer.play();
-    setVocalLevel(10);
+    setVocalLevel(0);
     showToast('โหลดไฟล์เข้าสู่ระบบตัดเสียงร้องเรียบร้อย!', 'success');
     e.target.value = '';
   });
@@ -1843,6 +2127,7 @@ function bindEvents() {
       document.querySelectorAll('[data-cutmode]').forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
       audioEngine.setParam('cutMode', btn.dataset.cutmode);
+      pushParamsToExtension({ cutMode: btn.dataset.cutmode });
       warnIfDspStandby(false);
     });
   });
@@ -1901,6 +2186,7 @@ function bindEvents() {
   // Loudness normalizer
   dom.toggleNormalizer.addEventListener('change', (e) => {
     audioEngine.setParam('normalizer', e.target.checked);
+    pushParamsToExtension({ normalizer: e.target.checked });
     warnIfDspStandby(false);
   });
 
@@ -1908,6 +2194,7 @@ function bindEvents() {
   dom.sliderMusicVol.addEventListener('input', (e) => {
     dom.valMusicVol.textContent = `${e.target.value}%`;
     audioEngine.setParam('musicVolume', Number(e.target.value));
+    pushParamsToExtension({ musicVolume: Number(e.target.value) });
     warnIfDspStandby(false);
   });
   dom.sliderMicVol.addEventListener('input', (e) => {
@@ -1998,6 +2285,27 @@ bindEvents();
 updateRoomHeaderUI();
 loadYouTubeApi();
 startVisualizerLoop();
+
+// Detect Chrome Extension and Local AI Helper automatically in Host mode
+if (appState.mode === 'host') {
+  extBridge = initExtensionBridge((status) => {
+    const prevCapturing = appState.extCapturing;
+    appState.extInstalled = Boolean(status.installed);
+    appState.extCapturing = Boolean(status.capturing);
+    audioEngine.setExternalExtensionActive(appState.extCapturing);
+    updateCompanionBadges();
+
+    if (appState.extCapturing && !prevCapturing) {
+      if (status.params && typeof status.params.vocalLevel === 'number') {
+        setVocalLevel(status.params.vocalLevel);
+      }
+      showToast('StageVox Chrome Extension ทำงานหน้าเดียวแล้ว!', 'success');
+    }
+  });
+
+  // Silent background probe for Local AI Helper (127.0.0.1:8765)
+  connectLocalAiHelper(true);
+}
 
 // If opened directly via QR link on mobile without signing in yet, gently prompt
 if (appState.mode === 'remote' && appState.roomCode) {

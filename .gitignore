@@ -12,3 +12,7 @@ package-lock.json
 .env
 .env.*
 *.log
+__pycache__/
+*.pyc
+local-ai-helper/.venv/
+local-ai-helper/cache/

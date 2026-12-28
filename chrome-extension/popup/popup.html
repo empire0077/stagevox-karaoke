@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="th">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>StageVox Karaoke Studio</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="head">
+      <div class="brand">
+        <span class="mark">SV</span>
+        <div>
+          <h1>StageVox Studio</h1>
+          <p class="sub">ตัดเสียงร้อง &amp; ปรับคีย์หน้าเดียว</p>
+        </div>
+      </div>
+      <span class="badge" id="status-badge">ปิดอยู่</span>
+    </header>
+
+    <main class="body">
+      <button type="button" class="btn btn-primary full" id="btn-toggle-capture">
+        เปิดประมวลผลเสียงบนแท็บนี้ (หน้าเดียว)
+      </button>
+
+      <div class="error-box hidden" id="error-box" role="alert"></div>
+
+      <section class="card">
+        <div class="row-head">
+          <label for="slider-vocal">ระดับเสียงร้องไกด์ (0% ตัดสุด)</label>
+          <span class="mono" id="val-vocal">0%</span>
+        </div>
+        <input type="range" id="slider-vocal" min="0" max="100" step="1" value="0" />
+        <div class="chips" role="group" aria-label="โหมดตัดเสียงร้อง">
+          <button type="button" class="chip" data-mode="standard">รักษาดนตรี</button>
+          <button type="button" class="chip" data-mode="deep">ตัดลึก</button>
+          <button type="button" class="chip active" data-mode="ultra">Ultra</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="row-head">
+          <label for="slider-pitch">ปรับคีย์เพลง (Key / Pitch)</label>
+          <span class="mono" id="val-pitch">0 st</span>
+        </div>
+        <div class="stepper">
+          <button type="button" class="btn btn-sec sm" id="btn-pitch-down">-</button>
+          <input type="range" id="slider-pitch" min="-6" max="6" step="1" value="0" />
+          <button type="button" class="btn btn-sec sm" id="btn-pitch-up">+</button>
+          <button type="button" class="btn btn-sec sm" id="btn-pitch-reset">0</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="row-head">
+          <span>พรีเซ็ต EQ</span>
+          <label class="inline-check" for="toggle-norm">
+            <input type="checkbox" id="toggle-norm" checked />
+            <span>คุมความดัง</span>
+          </label>
+        </div>
+        <div class="chips" role="group" aria-label="พรีเซ็ต EQ">
+          <button type="button" class="chip active" data-eq="flat">Flat</button>
+          <button type="button" class="chip" data-eq="karaoke">Karaoke</button>
+          <button type="button" class="chip" data-eq="bass">Bass+</button>
+          <button type="button" class="chip" data-eq="clarity">Clear</button>
+        </div>
+      </section>
+
+      <div class="footer-note">
+        ใช้ได้ทันทีบนหน้า <strong>StageVox</strong> (สไลเดอร์หน้าเว็บซิงก์กับปลั๊กอินอัตโนมัติ) หรือบนหน้า YouTube ทั่วไป
+      </div>
+
+      <button type="button" class="btn btn-sec full" id="btn-open-stagevox">
+        เปิดเว็บ StageVox Karaoke
+      </button>
+    </main>
+
+    <script src="popup.js"></script>
+  </body>
+</html>
