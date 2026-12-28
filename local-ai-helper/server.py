@@ -1,11 +1,12 @@
 """
-StageVox Local AI Helper — Studio-Grade Vocal Separation (Demucs + yt-dlp)
+StageVox Local AI Helper — Studio-Grade Vocal Separation (demucs-infer + yt-dlp)
 
 Runs locally on http://127.0.0.1:8765 and pairs with the StageVox Karaoke web app.
-Downloads YouTube audio via yt-dlp on your own home connection, separates it into
-two studio stems (no_vocals.mp3 + vocals.mp3) using Meta's Demucs (htdemucs),
-caches them on disk, and streams them back to the StageVox browser console for
-single-page, 99%-clean vocal removal with zero loss of drums, bass, or guitars.
+Downloads YouTube audio via yt-dlp on your own connection, separates it into
+two studio stems (no_vocals.mp3 + vocals.mp3) using Meta's Hybrid Transformer Demucs
+(htdemucs) via `demucs-infer` (Python 3.10–3.13+ & PyTorch 2.x compatible, zero
+torchaudio/torchcodec dependency), caches them on disk, and streams them back to
+the StageVox browser console for single-page, studio-clean vocal removal.
 """
 
 from __future__ import annotations
@@ -17,9 +18,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import traceback
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+import soundfile as sf
+import torch
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -31,25 +37,27 @@ CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 MODEL_NAME = os.environ.get("STAGEVOX_DEMUCS_MODEL", "htdemucs")
 PORT = int(os.environ.get("STAGEVOX_HELPER_PORT", "8765"))
+TARGET_SAMPLE_RATE = 44100
 VIDEO_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{6,20}$")
 
 
 def detect_device() -> str:
+    override = os.environ.get("STAGEVOX_DEMUCS_DEVICE", "").strip().lower()
+    if override in ("cpu", "cuda") or override.startswith("cuda:"):
+        return override
     try:
-        import torch  # type: ignore
-
         if torch.cuda.is_available():
             return "cuda"
-        if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-            return "mps"
     except Exception:
         pass
+    # Note: demucs-infer intentionally uses CUDA or CPU (Apple Silicon CPU with
+    # Accelerate/NEON avoids PyTorch MPS complex-STFT failures and runs reliably).
     return "cpu"
 
 
 DEVICE = detect_device()
 
-app = FastAPI(title="StageVox Local AI Helper", version="1.0.0")
+app = FastAPI(title="StageVox Local AI Helper", version="1.1.0")
 
 # Allow StageVox Cloud Run app, custom .cloud.run domains, and localhost
 app.add_middleware(
@@ -66,10 +74,30 @@ class SeparateRequest(BaseModel):
     priority: bool = False
 
 
-# In-memory job tracker & single-worker priority queue
+# In-memory job tracker, single-worker priority queue, and lazy reusable model
 jobs: dict[str, dict[str, Any]] = {}
 queue_order: list[str] = []
 queue_event = asyncio.Event()
+
+_separator_lock = threading.Lock()
+_separator_instance: Any = None
+
+
+def get_separator() -> Any:
+    """Lazily initialize and cache DemucsSeparator in memory across songs."""
+    global _separator_instance
+    with _separator_lock:
+        if _separator_instance is None:
+            from demucs_infer import DemucsSeparator
+
+            print(
+                f"[StageVox AI Helper] Loading AI model '{MODEL_NAME}' on {DEVICE.upper()} "
+                "(first run downloads ~80 MB weights)...",
+                flush=True,
+            )
+            _separator_instance = DemucsSeparator(model=MODEL_NAME, device=DEVICE)
+            print("[StageVox AI Helper] AI model ready.", flush=True)
+        return _separator_instance
 
 
 def validate_video_id(video_id: str) -> str:
@@ -98,8 +126,19 @@ def run_cmd(cmd: list[str]) -> None:
         check=False,
     )
     if proc.returncode != 0:
-        err_tail = (proc.stderr or proc.stdout or "Command failed")[-600:]
-        raise RuntimeError(err_tail.strip())
+        combined = (proc.stderr or proc.stdout or "Command failed").strip()
+        print(f"[StageVox AI Helper] Command failed ({' '.join(cmd[:4])}):\n{combined}", file=sys.stderr, flush=True)
+        lines = [line.strip() for line in combined.splitlines() if line.strip()]
+        summary = " | ".join(lines[-4:]) if lines else "Command failed"
+        raise RuntimeError(summary[-500:])
+
+
+def prevent_clip(audio: np.ndarray) -> np.ndarray:
+    """Gently rescale if peak exceeds -0.1 dBFS to prevent digital clipping."""
+    peak = float(np.max(np.abs(audio))) if audio.size else 0.0
+    if peak > 0.99:
+        audio = audio * (0.99 / peak)
+    return np.clip(audio, -1.0, 1.0)
 
 
 def separate_sync(video_id: str) -> None:
@@ -124,9 +163,8 @@ def separate_sync(video_id: str) -> None:
     with tempfile.TemporaryDirectory(prefix=f"stagevox_{video_id}_") as tmp:
         tmp_path = Path(tmp)
         wav_path = tmp_path / f"{video_id}.wav"
-        sep_out_dir = tmp_path / "separated"
 
-        # Step 1: Download audio via yt-dlp
+        # Step 1: Download best audio via yt-dlp
         jobs[video_id] = {
             "videoId": video_id,
             "status": "downloading",
@@ -140,59 +178,87 @@ def separate_sync(video_id: str) -> None:
                 "-m",
                 "yt_dlp",
                 "--no-playlist",
+                "--no-warnings",
                 "-f",
                 "bestaudio/best",
-                "-x",
-                "--audio-format",
-                "wav",
                 "-o",
-                str(tmp_path / f"{video_id}.%(ext)s"),
+                str(tmp_path / "raw_audio.%(ext)s"),
                 yt_url,
             ]
         )
 
-        if not wav_path.is_file():
-            wav_candidates = list(tmp_path.glob(f"{video_id}.*"))
-            if not wav_candidates:
-                raise RuntimeError("yt-dlp ไม่สามารถดาวน์โหลดเสียงของวิดีโอนี้ได้")
-            wav_path = wav_candidates[0]
+        raw_candidates = [
+            p
+            for p in sorted(tmp_path.glob("raw_audio.*"))
+            if p.suffix not in (".part", ".ytdl")
+        ]
+        if not raw_candidates:
+            raise RuntimeError("yt-dlp ไม่สามารถดาวน์โหลดเสียงของวิดีโอนี้ได้")
+        raw_audio = raw_candidates[0]
 
-        # Step 2: Separate into vocals + no_vocals using Demucs AI
-        jobs[video_id] = {
-            "videoId": video_id,
-            "status": "separating",
-            "progress": 45,
-            "message": f"AI Demucs ({DEVICE.upper()}) กำลังแยกเสียงร้องกับดนตรี...",
-        }
+        # Normalize to exact 44.1 kHz stereo PCM WAV for Demucs (no torchaudio needed)
         run_cmd(
             [
-                sys.executable,
-                "-m",
-                "demucs",
-                "-n",
-                MODEL_NAME,
-                "--two-stems=vocals",
-                "-d",
-                DEVICE,
-                "-o",
-                str(sep_out_dir),
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(raw_audio),
+                "-vn",
+                "-ar",
+                str(TARGET_SAMPLE_RATE),
+                "-ac",
+                "2",
+                "-c:a",
+                "pcm_s16le",
                 str(wav_path),
             ]
         )
 
-        stem_folder = sep_out_dir / MODEL_NAME / wav_path.stem
-        raw_inst = stem_folder / "no_vocals.wav"
-        raw_vox = stem_folder / "vocals.wav"
-        if not raw_inst.is_file() or not raw_vox.is_file():
-            raise RuntimeError("Demucs ไม่พบไฟล์แทร็กเสียงที่แยกเสร็จแล้ว")
+        # Step 2: Separate into vocals + no_vocals using demucs-infer (PyTorch 2.x / Python 3.13+)
+        jobs[video_id] = {
+            "videoId": video_id,
+            "status": "separating",
+            "progress": 40,
+            "message": f"AI Demucs ({DEVICE.upper()}) กำลังแยกเสียงร้องกับดนตรี...",
+        }
+        separator = get_separator()
+        audio_np, sr = sf.read(str(wav_path), dtype="float32", always_2d=True)
+        # soundfile returns [time, channels]; Demucs expects [channels, time]
+        waveform = torch.from_numpy(audio_np.T.copy())
 
-        # Step 3: Encode high-quality 192kbps MP3 stems for fast browser streaming
+        with torch.no_grad():
+            _, stems = separator(waveform, sample_rate=int(sr))
+
+        if "vocals" not in stems:
+            raise RuntimeError(f"โมเดล {MODEL_NAME} ไม่ส่งออกแทร็ก vocals (พบ: {', '.join(stems.keys())})")
+
+        vox_tensor = stems["vocals"].detach().cpu().float()
+        if "no_vocals" in stems:
+            inst_tensor = stems["no_vocals"].detach().cpu().float()
+        elif "non_vocals" in stems:
+            inst_tensor = stems["non_vocals"].detach().cpu().float()
+        else:
+            other_stems = [
+                tensor.detach().cpu().float()
+                for name, tensor in stems.items()
+                if name != "vocals"
+            ]
+            if not other_stems:
+                raise RuntimeError("ไม่พบแทร็กเสียงดนตรีหลังแยกเสียง")
+            inst_tensor = torch.stack(other_stems, dim=0).sum(dim=0)
+
+        # Step 3: Write clean WAV stems and encode 192 kbps MP3 for instant browser streaming
         jobs[video_id] = {
             "videoId": video_id,
             "status": "separating",
             "progress": 85,
             "message": "กำลังเข้ารหัสไฟล์ดนตรีและเสียงร้อง...",
         }
+        raw_inst = tmp_path / "no_vocals.wav"
+        raw_vox = tmp_path / "vocals.wav"
+        sf.write(str(raw_inst), prevent_clip(inst_tensor.numpy().T), int(sr), subtype="PCM_16")
+        sf.write(str(raw_vox), prevent_clip(vox_tensor.numpy().T), int(sr), subtype="PCM_16")
+
         inst_tmp = song_dir / "no_vocals.tmp.mp3"
         vox_tmp = song_dir / "vocals.tmp.mp3"
         run_cmd(
@@ -248,12 +314,19 @@ async def worker_loop() -> None:
             try:
                 await asyncio.to_thread(separate_sync, video_id)
             except Exception as exc:
+                print(
+                    f"[StageVox AI Helper] Separation failed for {video_id}:",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                traceback.print_exc(file=sys.stderr)
+                err_msg = f"{type(exc).__name__}: {exc}".strip()
                 jobs[video_id] = {
                     "videoId": video_id,
                     "status": "error",
                     "progress": 0,
                     "message": "แยกเสียงไม่สำเร็จ",
-                    "error": str(exc)[:400],
+                    "error": err_msg[-400:],
                 }
         queue_event.clear()
 
@@ -269,8 +342,10 @@ async def health() -> dict[str, Any]:
     return {
         "status": "ok",
         "service": "stagevox-local-ai-helper",
+        "engine": "demucs-infer",
         "model": MODEL_NAME,
         "device": DEVICE,
+        "python": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
         "ffmpeg": bool(shutil.which("ffmpeg")),
         "cachedCount": cached,
     }
@@ -372,6 +447,6 @@ if __name__ == "__main__":
 
     print(
         f"\n[StageVox AI Helper] Starting on http://127.0.0.1:{PORT} "
-        f"(model={MODEL_NAME}, device={DEVICE})\n"
+        f"(engine=demucs-infer, model={MODEL_NAME}, device={DEVICE})\n"
     )
     uvicorn.run(app, host="127.0.0.1", port=PORT)

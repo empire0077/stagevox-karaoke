@@ -20,9 +20,14 @@ if [ ! -d ".venv" ]; then
 fi
 
 source .venv/bin/activate
-echo "[StageVox AI Helper] Installing / verifying dependencies (Demucs + yt-dlp + FastAPI)..."
+echo "[StageVox AI Helper] Installing / upgrading dependencies (demucs-infer + yt-dlp + FastAPI)..."
 pip install --upgrade pip >/dev/null
-pip install -r requirements.txt
+# Remove legacy unmaintained `demucs` if present from an earlier install
+pip uninstall -y demucs >/dev/null 2>&1 || true
+pip install --upgrade -r requirements.txt
+
+echo "[StageVox AI Helper] Verifying AI engine imports..."
+python3 -c "import torch, soundfile, yt_dlp; from demucs_infer import DemucsSeparator; print(f'  OK: torch {torch.__version__}, demucs-infer ready')"
 
 echo "[StageVox AI Helper] Starting on http://127.0.0.1:8765 ..."
 python3 server.py

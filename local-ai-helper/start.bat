@@ -22,9 +22,13 @@ if not exist ".venv" (
 )
 
 call .venv\Scripts\activate.bat
-echo [StageVox AI Helper] Installing / verifying Demucs + yt-dlp + FastAPI...
+echo [StageVox AI Helper] Installing / upgrading demucs-infer + yt-dlp + FastAPI...
 python -m pip install --upgrade pip >nul
-pip install -r requirements.txt
+pip uninstall -y demucs >nul 2>nul
+pip install --upgrade -r requirements.txt
+
+echo [StageVox AI Helper] Verifying AI engine imports...
+python -c "import torch, soundfile, yt_dlp; from demucs_infer import DemucsSeparator; print(f'  OK: torch {torch.__version__}, demucs-infer ready')"
 
 echo [StageVox AI Helper] Starting on http://127.0.0.1:8765 ...
 python server.py

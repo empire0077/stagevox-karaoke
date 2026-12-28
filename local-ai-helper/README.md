@@ -1,9 +1,9 @@
 # StageVox Local AI Helper (Demucs AI Vocal Separator)
 
-ตัวช่วยรันบนคอมพิวเตอร์ของคุณ เพื่อให้เว็บ **StageVox Karaoke** แยกเสียงร้องด้วย **AI (Meta Demucs `htdemucs`)** ได้เนียนเกือบ **100%** โดยเสียงกลอง สแนร์ เบส และกีตาร์อยู่ครบทั้งหมด และใช้งานบน **หน้าเว็บเดียว ไม่ต้องเปิด 2 แท็บ**
+ตัวช่วยรันบนคอมพิวเตอร์ของคุณ เพื่อให้เว็บ **StageVox Karaoke** แยกเสียงร้องด้วย **AI (Meta Demucs `htdemucs` ผ่าน `demucs-infer` รองรับ Python 3.10–3.13+ และ PyTorch 2.x)** ได้เนียนเกือบ **100%** โดยเสียงกลอง สแนร์ เบส และกีตาร์อยู่ครบทั้งหมด และใช้งานบน **หน้าเว็บเดียว ไม่ต้องเปิด 2 แท็บ**
 
 ## สิ่งที่ต้องมีบนเครื่อง
-1. **Python 3.10+** (https://www.python.org/)
+1. **Python 3.10–3.13+** (https://www.python.org/)
 2. **FFmpeg**:
    - **Windows:** เปิด PowerShell แล้วรัน `winget install Gyan.FFmpeg` (แล้วปิดเปิดหน้าต่างใหม่)
    - **macOS:** `brew install ffmpeg`
