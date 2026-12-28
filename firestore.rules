@@ -1,0 +1,353 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// 1. Collection rooms (ID: 6-char uppercase alphanumeric roomCode)
+//    fields: ownerId (string, immutable, <=128), hostName (string, immutable, <=80),
+//            roomCode (string, immutable, ==roomId, ^[A-Z0-9]{6}$), title (string, <=80),
+//            isActive (bool), memberIds (list of unique UIDs, <=30),
+//            currentVideoId (string, <=20), currentTitle (string, <=200),
+//            currentArtist (string, <=120), currentThumbnail (string, <=300),
+//            currentAddedBy (string, <=80), isPlaying (bool), tempo (number, 0.5..2.0),
+//            lastCommand (string: none|skip|replay), lastCommandId (string, <=40),
+//            lastCommandBy (string, <=128), createdAt (string, immutable, <=40), updatedAt (string, <=40)
+// 2. Collection queueItems (ID: auto-generated)
+//    fields: roomId (string, immutable, ^[A-Z0-9]{6}$), roomOwnerId (string, immutable, ==room.ownerId),
+//            videoId (string, immutable, ^[a-zA-Z0-9_-]{6,20}$), title (string, <=200),
+//            artist (string, <=120), duration (string, <=20), thumbnail (string, <=300),
+//            addedByUid (string, immutable, ==creator uid), addedByName (string, immutable, <=80),
+//            order (number), status (string: queued|playing|played), createdAt (string, immutable, <=40)
+// 3. Collection micSignals (ID: {roomId}_{senderUid}_{ts})
+//    fields: roomId (string, immutable), roomOwnerId (string, immutable, ==room.ownerId),
+//            senderUid (string, immutable, ==creator uid), senderName (string, immutable, <=80),
+//            status (string: offering|answered|closed), offerSdp (string, immutable, <=16000),
+//            answerSdp (string, <=16000), callerCandidates (list, <=40), calleeCandidates (list, <=40),
+//            createdAt (string, immutable, <=40), updatedAt (string, <=40)
+// 4. Collection savedSongs (ID: auto-generated)
+//    fields: ownerId (string, immutable, ==creator uid), videoId (string, immutable, ^[a-zA-Z0-9_-]{6,20}$),
+//            title (string, <=200), artist (string, <=120), duration (string, <=20),
+//            thumbnail (string, <=300), preferredPitch (number, -6..6),
+//            preferredVocalLevel (number, 0..100), createdAt (string, immutable, <=40)
+//
+// Access Matrix:
+// - rooms:
+//   * get: authenticated users (join-by-exact-6-char-roomCode)
+//   * list: authenticated room owner or room member (ownerId == uid || uid in memberIds)
+//   * create: authenticated host (ownerId == uid, memberIds == [uid], roomCode == roomId)
+//   * update:
+//       - host (ownerId == uid): playback/title/isActive/lastCommand/updatedAt (immutable owner/code/memberIds)
+//       - joining authenticated user (isActive == true): append own uid to memberIds via .toSet() union + 1
+//       - room member (uid in memberIds, isActive == true): lastCommand, lastCommandId, lastCommandBy == uid, updatedAt
+//   * delete: room owner only
+// - queueItems:
+//   * get/list: authenticated room member or room owner (verified via parent rooms/{roomId})
+//   * create: authenticated room member of active room, addedByUid == uid, roomOwnerId == room.ownerId
+//   * update: room owner or item creator (order/status only; immutable identity & track fields)
+//   * delete: room owner or item creator
+// - micSignals:
+//   * get/list: room owner or signal sender only
+//   * create: authenticated room member of active room, senderUid == uid, roomOwnerId == room.ownerId, status == 'offering', answerSdp == ''
+//   * update:
+//       - sender (senderUid == uid): callerCandidates, status (offering/closed), updatedAt only
+//       - room owner (roomOwnerId == uid): answerSdp, calleeCandidates, status (answered/closed), updatedAt only
+//   * delete: room owner or signal sender
+// - savedSongs:
+//   * get/list/create/update/delete: owner only (ownerId == uid)
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidThumbnail(url) {
+      return url is string && url.size() <= 300
+        && (url == '' || url.matches('^https://.*') || url.matches('^http://.*'));
+    }
+
+    function roomExists(roomId) {
+      return roomId is string
+        && roomId.matches('^[A-Z0-9]{6}$')
+        && exists(/databases/$(database)/documents/rooms/$(roomId));
+    }
+
+    function getRoomData(roomId) {
+      return get(/databases/$(database)/documents/rooms/$(roomId)).data;
+    }
+
+    function isRoomMember(roomId) {
+      return roomExists(roomId)
+        && (getRoomData(roomId).ownerId == request.auth.uid
+            || request.auth.uid in getRoomData(roomId).memberIds);
+    }
+
+    function isValidRoom(data, roomId) {
+      return hasRequiredFields(data, [
+          'ownerId', 'hostName', 'roomCode', 'title', 'isActive', 'memberIds',
+          'currentVideoId', 'currentTitle', 'currentArtist', 'currentThumbnail',
+          'currentAddedBy', 'isPlaying', 'tempo', 'lastCommand', 'lastCommandId',
+          'lastCommandBy', 'createdAt', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'ownerId', 'hostName', 'roomCode', 'title', 'isActive', 'memberIds',
+          'currentVideoId', 'currentTitle', 'currentArtist', 'currentThumbnail',
+          'currentAddedBy', 'isPlaying', 'tempo', 'lastCommand', 'lastCommandId',
+          'lastCommandBy', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.hostName is string && data.hostName.size() > 0 && data.hostName.size() <= 80
+        && data.roomCode is string && data.roomCode == roomId && data.roomCode.matches('^[A-Z0-9]{6}$')
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 80
+        && data.isActive is bool
+        && data.memberIds is list
+        && data.memberIds.size() >= 1 && data.memberIds.size() <= 30
+        && data.memberIds.size() == data.memberIds.toSet().size()
+        && data.ownerId in data.memberIds
+        && data.currentVideoId is string && data.currentVideoId.size() <= 20
+        && (data.currentVideoId == '' || data.currentVideoId.matches('^[a-zA-Z0-9_-]{6,20}$'))
+        && data.currentTitle is string && data.currentTitle.size() <= 200
+        && data.currentArtist is string && data.currentArtist.size() <= 120
+        && isValidThumbnail(data.currentThumbnail)
+        && data.currentAddedBy is string && data.currentAddedBy.size() <= 80
+        && data.isPlaying is bool
+        && data.tempo is number && data.tempo >= 0.5 && data.tempo <= 2.0
+        && data.lastCommand is string && data.lastCommand in ['none', 'skip', 'replay']
+        && data.lastCommandId is string && data.lastCommandId.size() <= 40
+        && data.lastCommandBy is string && data.lastCommandBy.size() <= 128
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 40
+        && data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 40;
+    }
+
+    function isValidQueueItem(data) {
+      return hasRequiredFields(data, [
+          'roomId', 'roomOwnerId', 'videoId', 'title', 'artist', 'duration',
+          'thumbnail', 'addedByUid', 'addedByName', 'order', 'status', 'createdAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'roomId', 'roomOwnerId', 'videoId', 'title', 'artist', 'duration',
+          'thumbnail', 'addedByUid', 'addedByName', 'order', 'status', 'createdAt'
+        ])
+        && data.roomId is string && data.roomId.matches('^[A-Z0-9]{6}$')
+        && data.roomOwnerId is string && data.roomOwnerId.size() > 0 && data.roomOwnerId.size() <= 128
+        && data.videoId is string && data.videoId.matches('^[a-zA-Z0-9_-]{6,20}$')
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 200
+        && data.artist is string && data.artist.size() <= 120
+        && data.duration is string && data.duration.size() <= 20
+        && isValidThumbnail(data.thumbnail)
+        && data.addedByUid is string && data.addedByUid.size() > 0 && data.addedByUid.size() <= 128
+        && data.addedByName is string && data.addedByName.size() > 0 && data.addedByName.size() <= 80
+        && data.order is number
+        && data.status is string && data.status in ['queued', 'playing', 'played']
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 40;
+    }
+
+    function isValidMicSignal(data) {
+      return hasRequiredFields(data, [
+          'roomId', 'roomOwnerId', 'senderUid', 'senderName', 'status',
+          'offerSdp', 'answerSdp', 'callerCandidates', 'calleeCandidates',
+          'createdAt', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'roomId', 'roomOwnerId', 'senderUid', 'senderName', 'status',
+          'offerSdp', 'answerSdp', 'callerCandidates', 'calleeCandidates',
+          'createdAt', 'updatedAt'
+        ])
+        && data.roomId is string && data.roomId.matches('^[A-Z0-9]{6}$')
+        && data.roomOwnerId is string && data.roomOwnerId.size() > 0 && data.roomOwnerId.size() <= 128
+        && data.senderUid is string && data.senderUid.size() > 0 && data.senderUid.size() <= 128
+        && data.senderName is string && data.senderName.size() > 0 && data.senderName.size() <= 80
+        && data.status is string && data.status in ['offering', 'answered', 'closed']
+        && data.offerSdp is string && data.offerSdp.size() > 0 && data.offerSdp.size() <= 16000
+        && data.answerSdp is string && data.answerSdp.size() <= 16000
+        && data.callerCandidates is list && data.callerCandidates.size() <= 40
+        && data.calleeCandidates is list && data.calleeCandidates.size() <= 40
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 40
+        && data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 40;
+    }
+
+    function isValidSavedSong(data) {
+      return hasRequiredFields(data, [
+          'ownerId', 'videoId', 'title', 'artist', 'duration', 'thumbnail',
+          'preferredPitch', 'preferredVocalLevel', 'createdAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'ownerId', 'videoId', 'title', 'artist', 'duration', 'thumbnail',
+          'preferredPitch', 'preferredVocalLevel', 'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.videoId is string && data.videoId.matches('^[a-zA-Z0-9_-]{6,20}$')
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 200
+        && data.artist is string && data.artist.size() <= 120
+        && data.duration is string && data.duration.size() <= 20
+        && isValidThumbnail(data.thumbnail)
+        && data.preferredPitch is number && data.preferredPitch >= -6 && data.preferredPitch <= 6
+        && data.preferredVocalLevel is number && data.preferredVocalLevel >= 0 && data.preferredVocalLevel <= 100
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 40;
+    }
+
+    match /rooms/{roomId} {
+      allow get: if isAuthenticated();
+      allow list: if isAuthenticated()
+        && (resource.data.ownerId == request.auth.uid
+            || request.auth.uid in resource.data.memberIds);
+
+      allow create: if isAuthenticated()
+        && isValidRoom(request.resource.data, roomId)
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.memberIds == [request.auth.uid]
+        && request.resource.data.lastCommand == 'none'
+        && request.resource.data.lastCommandId == ''
+        && request.resource.data.lastCommandBy == request.auth.uid;
+
+      allow update: if isAuthenticated()
+        && isValidRoom(request.resource.data, roomId)
+        && areImmutableFieldsUnchanged(['ownerId', 'hostName', 'roomCode', 'createdAt'])
+        && (
+          (
+            resource.data.ownerId == request.auth.uid
+            && areImmutableFieldsUnchanged(['memberIds'])
+          )
+          || (
+            request.auth.uid != resource.data.ownerId
+            && resource.data.isActive == true
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberIds', 'updatedAt'])
+            && !(request.auth.uid in resource.data.memberIds)
+            && request.resource.data.memberIds.size() == resource.data.memberIds.size() + 1
+            && request.resource.data.memberIds.toSet() == resource.data.memberIds.toSet().union([request.auth.uid].toSet())
+          )
+          || (
+            request.auth.uid in resource.data.memberIds
+            && resource.data.isActive == true
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastCommand', 'lastCommandId', 'lastCommandBy', 'updatedAt'])
+            && request.resource.data.lastCommand in ['skip', 'replay']
+            && request.resource.data.lastCommandId.size() > 0
+            && request.resource.data.lastCommandId != resource.data.lastCommandId
+            && request.resource.data.lastCommandBy == request.auth.uid
+          )
+        );
+
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /queueItems/{itemId} {
+      allow get, list: if isAuthenticated()
+        && (resource.data.roomOwnerId == request.auth.uid
+            || resource.data.addedByUid == request.auth.uid
+            || isRoomMember(resource.data.roomId));
+
+      allow create: if isAuthenticated()
+        && isValidQueueItem(request.resource.data)
+        && request.resource.data.addedByUid == request.auth.uid
+        && request.resource.data.status == 'queued'
+        && roomExists(request.resource.data.roomId)
+        && getRoomData(request.resource.data.roomId).isActive == true
+        && getRoomData(request.resource.data.roomId).ownerId == request.resource.data.roomOwnerId
+        && isRoomMember(request.resource.data.roomId);
+
+      allow update: if isAuthenticated()
+        && isValidQueueItem(request.resource.data)
+        && areImmutableFieldsUnchanged(['roomId', 'roomOwnerId', 'videoId', 'title', 'artist', 'duration', 'thumbnail', 'addedByUid', 'addedByName', 'createdAt'])
+        && (
+          (
+            resource.data.roomOwnerId == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['order', 'status'])
+          )
+          || (
+            resource.data.addedByUid == request.auth.uid
+            && resource.data.status == 'queued'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['order'])
+          )
+        );
+
+      allow delete: if isAuthenticated()
+        && (resource.data.roomOwnerId == request.auth.uid
+            || resource.data.addedByUid == request.auth.uid);
+    }
+
+    match /micSignals/{signalId} {
+      allow get, list: if isAuthenticated()
+        && (resource.data.roomOwnerId == request.auth.uid
+            || resource.data.senderUid == request.auth.uid);
+
+      allow create: if isAuthenticated()
+        && isValidMicSignal(request.resource.data)
+        && request.resource.data.senderUid == request.auth.uid
+        && request.resource.data.status == 'offering'
+        && request.resource.data.answerSdp == ''
+        && request.resource.data.calleeCandidates.size() == 0
+        && roomExists(request.resource.data.roomId)
+        && getRoomData(request.resource.data.roomId).isActive == true
+        && getRoomData(request.resource.data.roomId).ownerId == request.resource.data.roomOwnerId
+        && isRoomMember(request.resource.data.roomId);
+
+      allow update: if isAuthenticated()
+        && isValidMicSignal(request.resource.data)
+        && areImmutableFieldsUnchanged(['roomId', 'roomOwnerId', 'senderUid', 'senderName', 'offerSdp', 'createdAt'])
+        && (
+          (
+            resource.data.senderUid == request.auth.uid
+            && resource.data.status in ['offering', 'answered']
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['callerCandidates', 'updatedAt'])
+          )
+          || (
+            resource.data.senderUid == request.auth.uid
+            && resource.data.status in ['offering', 'answered']
+            && request.resource.data.status == 'closed'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['callerCandidates', 'status', 'updatedAt'])
+          )
+          || (
+            resource.data.roomOwnerId == request.auth.uid
+            && resource.data.status in ['offering', 'answered']
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['calleeCandidates', 'updatedAt'])
+          )
+          || (
+            resource.data.roomOwnerId == request.auth.uid
+            && resource.data.status == 'offering'
+            && request.resource.data.status == 'answered'
+            && request.resource.data.answerSdp.size() > 0
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['answerSdp', 'calleeCandidates', 'status', 'updatedAt'])
+          )
+          || (
+            resource.data.roomOwnerId == request.auth.uid
+            && resource.data.status in ['offering', 'answered']
+            && request.resource.data.status == 'closed'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['calleeCandidates', 'status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isAuthenticated()
+        && (resource.data.roomOwnerId == request.auth.uid
+            || resource.data.senderUid == request.auth.uid);
+    }
+
+    match /savedSongs/{songId} {
+      allow get, list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isAuthenticated()
+        && isValidSavedSong(request.resource.data)
+        && request.resource.data.ownerId == request.auth.uid;
+
+      allow update: if isAuthenticated()
+        && isValidSavedSong(request.resource.data)
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId', 'videoId', 'createdAt']);
+
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,346 @@
+{
+  "entities": {
+    "KaraokeRoom": {
+      "title": "Karaoke Room",
+      "description": "An active karaoke room session hosted on a computer/TV screen and joined by mobile remotes via QR code.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the room host",
+          "maxLength": 128
+        },
+        "hostName": {
+          "type": "string",
+          "description": "Display name of the host",
+          "maxLength": 80
+        },
+        "roomCode": {
+          "type": "string",
+          "description": "6-character uppercase alphanumeric room code matching document ID",
+          "pattern": "^[A-Z0-9]{6}$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Room title",
+          "maxLength": 80
+        },
+        "isActive": {
+          "type": "boolean",
+          "description": "Whether the room is currently accepting queue items and mic connections"
+        },
+        "memberIds": {
+          "type": "array",
+          "description": "Unique list of authenticated UIDs currently in the room (max 30)"
+        },
+        "currentVideoId": {
+          "type": "string",
+          "description": "Currently playing YouTube video ID or empty string",
+          "maxLength": 20
+        },
+        "currentTitle": {
+          "type": "string",
+          "description": "Title of currently playing track",
+          "maxLength": 200
+        },
+        "currentArtist": {
+          "type": "string",
+          "description": "Channel or artist of currently playing track",
+          "maxLength": 120
+        },
+        "currentThumbnail": {
+          "type": "string",
+          "description": "Thumbnail URL of currently playing track",
+          "maxLength": 300
+        },
+        "currentAddedBy": {
+          "type": "string",
+          "description": "Display name of user who queued the current track",
+          "maxLength": 80
+        },
+        "isPlaying": {
+          "type": "boolean",
+          "description": "Current playback state"
+        },
+        "tempo": {
+          "type": "number",
+          "description": "Playback rate (0.5 to 2.0)"
+        },
+        "lastCommand": {
+          "type": "string",
+          "description": "Latest remote command: none, skip, or replay"
+        },
+        "lastCommandId": {
+          "type": "string",
+          "description": "Unique identifier for the latest remote command",
+          "maxLength": 40
+        },
+        "lastCommandBy": {
+          "type": "string",
+          "description": "UID of the room member who issued the latest command",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO creation timestamp",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO last updated timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "ownerId",
+        "hostName",
+        "roomCode",
+        "title",
+        "isActive",
+        "memberIds",
+        "currentVideoId",
+        "currentTitle",
+        "currentArtist",
+        "currentThumbnail",
+        "currentAddedBy",
+        "isPlaying",
+        "tempo",
+        "lastCommand",
+        "lastCommandId",
+        "lastCommandBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "QueueItem": {
+      "title": "Queue Item",
+      "description": "A YouTube track queued in a karaoke room.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "description": "6-character room code",
+          "pattern": "^[A-Z0-9]{6}$"
+        },
+        "roomOwnerId": {
+          "type": "string",
+          "description": "Host UID of the target room",
+          "maxLength": 128
+        },
+        "videoId": {
+          "type": "string",
+          "description": "YouTube video ID",
+          "pattern": "^[a-zA-Z0-9_-]{6,20}$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Song title",
+          "maxLength": 200
+        },
+        "artist": {
+          "type": "string",
+          "description": "Channel or artist name",
+          "maxLength": 120
+        },
+        "duration": {
+          "type": "string",
+          "description": "Formatted track duration",
+          "maxLength": 20
+        },
+        "thumbnail": {
+          "type": "string",
+          "description": "YouTube thumbnail URL",
+          "maxLength": 300
+        },
+        "addedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user who queued this song",
+          "maxLength": 128
+        },
+        "addedByName": {
+          "type": "string",
+          "description": "Display name of the user who queued this song",
+          "maxLength": 80
+        },
+        "order": {
+          "type": "number",
+          "description": "Numeric sort key for queue ordering and play-next priority"
+        },
+        "status": {
+          "type": "string",
+          "description": "Queue item status: queued, playing, or played"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO creation timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "roomId",
+        "roomOwnerId",
+        "videoId",
+        "title",
+        "artist",
+        "duration",
+        "thumbnail",
+        "addedByUid",
+        "addedByName",
+        "order",
+        "status",
+        "createdAt"
+      ]
+    },
+    "MicSignal": {
+      "title": "Wireless Microphone WebRTC Signal",
+      "description": "WebRTC offer/answer and ICE candidate signaling between a mobile microphone and the host stage.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "description": "6-character room code",
+          "pattern": "^[A-Z0-9]{6}$"
+        },
+        "roomOwnerId": {
+          "type": "string",
+          "description": "Host UID of the target room",
+          "maxLength": 128
+        },
+        "senderUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the mobile singer",
+          "maxLength": 128
+        },
+        "senderName": {
+          "type": "string",
+          "description": "Display name of the singer",
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "description": "Connection status: offering, answered, or closed"
+        },
+        "offerSdp": {
+          "type": "string",
+          "description": "WebRTC SDP offer string",
+          "maxLength": 16000
+        },
+        "answerSdp": {
+          "type": "string",
+          "description": "WebRTC SDP answer string set by host",
+          "maxLength": 16000
+        },
+        "callerCandidates": {
+          "type": "array",
+          "description": "Serialized ICE candidates from mobile mic (max 40)"
+        },
+        "calleeCandidates": {
+          "type": "array",
+          "description": "Serialized ICE candidates from host stage (max 40)"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO creation timestamp",
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO last updated timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "roomId",
+        "roomOwnerId",
+        "senderUid",
+        "senderName",
+        "status",
+        "offerSdp",
+        "answerSdp",
+        "callerCandidates",
+        "calleeCandidates",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedSong": {
+      "title": "Saved Favorite Song",
+      "description": "A user's saved favorite karaoke track with preferred key and vocal guide level.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner",
+          "maxLength": 128
+        },
+        "videoId": {
+          "type": "string",
+          "description": "YouTube video ID",
+          "pattern": "^[a-zA-Z0-9_-]{6,20}$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Song title",
+          "maxLength": 200
+        },
+        "artist": {
+          "type": "string",
+          "description": "Channel or artist name",
+          "maxLength": 120
+        },
+        "duration": {
+          "type": "string",
+          "description": "Formatted track duration",
+          "maxLength": 20
+        },
+        "thumbnail": {
+          "type": "string",
+          "description": "YouTube thumbnail URL",
+          "maxLength": 300
+        },
+        "preferredPitch": {
+          "type": "number",
+          "description": "Preferred semitone shift (-6 to 6)"
+        },
+        "preferredVocalLevel": {
+          "type": "number",
+          "description": "Preferred vocal guide volume (0 to 100)"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO creation timestamp",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "ownerId",
+        "videoId",
+        "title",
+        "artist",
+        "duration",
+        "thumbnail",
+        "preferredPitch",
+        "preferredVocalLevel",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/rooms/{roomId}": {
+      "schema": "KaraokeRoom",
+      "description": "Active karaoke room metadata, member list, and playback state"
+    },
+    "/queueItems/{itemId}": {
+      "schema": "QueueItem",
+      "description": "Songs queued in karaoke rooms"
+    },
+    "/micSignals/{signalId}": {
+      "schema": "MicSignal",
+      "description": "WebRTC signaling records for wireless mobile microphones"
+    },
+    "/savedSongs/{songId}": {
+      "schema": "SavedSong",
+      "description": "Personal favorite songs with preferred vocal/pitch settings"
+    }
+  }
+}

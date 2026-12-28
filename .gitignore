@@ -1,0 +1,14 @@
+# Ignore home directory dotfiles and runtime artifacts
+.*
+!.gitignore
+!.gcloudignore
+!.firebaserc
+
+node_modules/
+dist/
+upload/
+bun.lock
+package-lock.json
+.env
+.env.*
+*.log

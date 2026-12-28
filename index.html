@@ -1,0 +1,778 @@
+<!doctype html>
+<html lang="th">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>StageVox — เว็บคาราโอเกะ YouTube ตัดเสียงร้อง &amp; คิวเพลงสด</title>
+    <meta
+      name="description"
+      content="เว็บแอปพลิเคชันคาราโอเกะจาก YouTube แบบไม่ต้องติดตั้ง สร้างคิวเพลงชั่วคราว ลากจัดลำดับ ตัดเสียงร้อง ปรับคีย์ ปรับ EQ และสแกน QR Code จากมือถือเพื่อจัดคิวและใช้เป็นไมโครโฟนไร้สาย"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Prompt:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <header class="app-header">
+      <div class="brand-group">
+        <div class="brand-mark" aria-hidden="true">SV</div>
+        <div>
+          <h1 class="brand-title">StageVox</h1>
+          <div class="brand-sub">YouTube Karaoke Console &amp; Vocal Studio</div>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button
+          type="button"
+          class="room-pill"
+          id="btn-open-qr"
+          title="แชร์ QR Code ให้เพื่อนสแกนจัดคิวและใช้ไมค์มือถือ"
+        >
+          <span class="status-dot" id="room-status-dot"></span>
+          <span id="header-room-label">เปิดห้อง QR</span>
+          <span class="room-code-mono hidden" id="header-room-code"></span>
+        </button>
+
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-join-room-open">
+          เข้าห้องด้วยรหัส
+        </button>
+
+        <button type="button" class="btn btn-secondary btn-sm hidden" id="btn-toggle-view">
+          โหมดรีโมตมือถือ
+        </button>
+
+        <button type="button" class="btn btn-primary btn-sm" id="btn-auth">
+          Sign in with Google
+        </button>
+      </div>
+    </header>
+
+    <!-- Popup-blocked / Embedded preview fallback banner -->
+    <div class="auth-banner hidden" id="auth-fallback-banner" role="alert">
+      <div class="auth-banner-inner">
+        <span id="auth-fallback-text">
+          หากหน้าต่างลงชื่อเข้าใช้ถูกบล็อกในหน้าจอพรีวิว กรุณาเปิดในแท็บเบราว์เซอร์ใหม่เพื่อลงชื่อเข้าใช้
+        </span>
+        <a
+          id="auth-standalone-link"
+          href="/"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="btn btn-primary btn-sm"
+        >
+          Open in Browser to Sign In
+        </a>
+      </div>
+    </div>
+
+    <!-- ==================== HOST / STAGE VIEW ==================== -->
+    <main class="stage-workspace" id="host-view">
+      <!-- LEFT: VIDEO STAGE + STUDIO AUDIO MIXER -->
+      <section class="stage-column" aria-label="เวทีคาราโอเกะและเครื่องปรับเสียง">
+        <!-- VIDEO STAGE PANEL -->
+        <article class="panel">
+          <div class="player-shell" id="player-shell">
+            <div id="yt-main-player"></div>
+            <video id="capture-mirror-video" class="hidden" muted playsinline autoplay></video>
+            <video id="local-media-player" class="hidden" controls playsinline></video>
+
+            <div class="stage-empty" id="stage-empty">
+              <h2>พร้อมร้องคาราโอเกะหรือยัง?</h2>
+              <p>
+                ค้นหาเพลงจาก YouTube ด้านขวาเพื่อเพิ่มเข้าคิว หรือแตะแนวเพลงด้านล่างเพื่อเริ่มร้องทันที
+              </p>
+              <div class="quick-chips" id="starter-chips">
+                <button type="button" class="chip" data-query="เพลงฮิตไทย คาราโอเกะ">
+                  เพลงฮิตไทย คาราโอเกะ
+                </button>
+                <button type="button" class="chip" data-query="ยุค 90 คาราโอเกะ">
+                  เพลงไทยยุค 90
+                </button>
+                <button type="button" class="chip" data-query="ลูกทุ่ง คาราโอเกะ">
+                  ลูกทุ่งยอดฮิต
+                </button>
+                <button type="button" class="chip" data-query="pop karaoke lyrics">
+                  สากล Pop Karaoke
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="transport-bar">
+            <div class="now-playing-meta">
+              <div class="now-playing-label" id="now-playing-badge">NOW PLAYING</div>
+              <p class="now-playing-title" id="now-playing-title">ยังไม่ได้เลือกเพลง</p>
+              <div class="now-playing-sub" id="now-playing-sub">
+                เลือกเพลงจากแถบค้นหาด้านขวาเพื่อเริ่มเล่น
+              </div>
+            </div>
+
+            <div class="transport-controls">
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm"
+                id="btn-play-pause"
+                title="เล่น / หยุดชั่วคราว"
+              >
+                เล่น / หยุด
+              </button>
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm"
+                id="btn-replay"
+                title="เริ่มเพลงนี้ใหม่ตั้งแต่ต้น"
+              >
+                ร้องซ้ำ
+              </button>
+              <button
+                type="button"
+                class="btn btn-primary btn-sm"
+                id="btn-skip"
+                title="ข้ามไปเพลงถัดไปในคิว"
+              >
+                ข้ามเพลง
+              </button>
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm"
+                id="btn-save-current"
+                title="บันทึกเพลงนี้พร้อมคีย์และระดับเสียงร้องไว้ในเพลงโปรด"
+              >
+                ♥ บันทึกโปรด
+              </button>
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm"
+                id="btn-open-tv-stage"
+                title="เปิดจอแยกสำหรับต่อทีวีหรือเชื่อมระบบตัดเสียงร้อง"
+              >
+                จอแยก TV
+              </button>
+            </div>
+          </div>
+        </article>
+
+        <!-- AUDIO MIXER & VOCAL REMOVER CONSOLE -->
+        <article class="panel" aria-label="ระบบตัดเสียงร้องและปรับแต่งเสียง">
+          <div class="mixer-header">
+            <div class="mixer-title-group">
+              <h2>สตูดิโอตัดเสียงร้อง &amp; ปรับเสียง</h2>
+              <span class="engine-badge" id="engine-badge">โหมด YouTube ปกติ</span>
+            </div>
+
+            <div class="mixer-actions">
+              <button type="button" class="btn btn-emerald btn-sm" id="btn-enable-dsp">
+                เชื่อมต่อระบบตัดเสียงร้อง
+              </button>
+              <button type="button" class="btn btn-danger btn-sm hidden" id="btn-disable-dsp">
+                ปิดระบบดึงเสียง
+              </button>
+              <label class="btn btn-secondary btn-sm" for="local-file-input">
+                เปิดไฟล์ MP3/MP4
+                <input
+                  type="file"
+                  id="local-file-input"
+                  accept="audio/*,video/*"
+                  class="visually-hidden"
+                />
+              </label>
+            </div>
+          </div>
+
+          <div class="spectrum-wrap">
+            <canvas id="spectrum-canvas" width="840" height="40" aria-hidden="true"></canvas>
+          </div>
+
+          <div class="mixer-body">
+            <div class="mixer-notice" id="dsp-hint-banner">
+              <span>
+                <strong>ยังไม่เชื่อมต่อระบบเสียง:</strong> ขณะนี้เล่นแบบ YouTube ปกติ (ปรับได้เฉพาะความเร็ว Tempo) — กด <strong>"เชื่อมต่อระบบตัดเสียงร้อง"</strong> (ทำ 2 ขั้นตอนง่าย ๆ บน Chrome/Edge) เพื่อให้ตัดเสียงร้อง ปรับคีย์ และปรับ EQ ทำงานได้จริง หรือเลือกไฟล์ MP3/MP4 จากเครื่อง
+              </span>
+              <button type="button" class="btn btn-emerald btn-sm" id="btn-how-dsp">
+                เริ่มเชื่อมต่อเสียง
+              </button>
+            </div>
+
+            <div class="mixer-grid dsp-standby-dim" id="dsp-controls-grid">
+              <!-- VOCAL GUIDE / REMOVER -->
+              <div class="control-block full-span">
+                <div class="block-head">
+                  <label class="block-label" for="slider-vocal">
+                    ระดับเสียงร้องไกด์ (Vocal Volume — 0% ตัดเสียงร้องสุด)
+                  </label>
+                  <span class="mono-readout" id="val-vocal">100%</span>
+                </div>
+
+                <input
+                  type="range"
+                  id="slider-vocal"
+                  min="0"
+                  max="100"
+                  step="1"
+                  value="100"
+                />
+
+                <div class="stepper-row">
+                  <div class="preset-row" role="group" aria-label="ทางลัดตัดเสียงร้อง">
+                    <button type="button" class="preset-btn" data-vocal="0">
+                      ตัดเสียงร้อง 0%
+                    </button>
+                    <button type="button" class="preset-btn" data-vocal="30">
+                      เสียงไกด์เบา 30%
+                    </button>
+                    <button type="button" class="preset-btn" data-vocal="60">
+                      ไกด์กลาง 60%
+                    </button>
+                    <button type="button" class="preset-btn active" data-vocal="100">
+                      ต้นฉบับ 100%
+                    </button>
+                  </div>
+
+                  <div class="preset-row" role="group" aria-label="โหมดการตัดเสียงร้อง">
+                    <button type="button" class="preset-btn" data-cutmode="standard">
+                      รักษาดนตรี
+                    </button>
+                    <button type="button" class="preset-btn" data-cutmode="deep">
+                      ตัดลึก
+                    </button>
+                    <button type="button" class="preset-btn active" data-cutmode="ultra">
+                      ตัดเข้มข้นสุด (Ultra)
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- KEY / PITCH SHIFT -->
+              <div class="control-block">
+                <div class="block-head">
+                  <span class="block-label">ปรับคีย์เพลง (Key / Pitch)</span>
+                  <span class="mono-readout" id="val-pitch">0 st</span>
+                </div>
+                <div class="stepper-row">
+                  <div class="stepper-group">
+                    <button type="button" class="stepper-btn" id="btn-pitch-down" aria-label="ลดคีย์ลง 1 ครึ่งเสียง">
+                      -
+                    </button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-pitch-reset">
+                      คีย์เดิม (0)
+                    </button>
+                    <button type="button" class="stepper-btn" id="btn-pitch-up" aria-label="เพิ่มคีย์ขึ้น 1 ครึ่งเสียง">
+                      +
+                    </button>
+                  </div>
+                  <span class="brand-sub">-6 ถึง +6</span>
+                </div>
+                <label class="visually-hidden" for="slider-pitch">ปรับคีย์เพลง</label>
+                <input type="range" id="slider-pitch" min="-6" max="6" step="1" value="0" />
+              </div>
+
+              <!-- TEMPO / SPEED -->
+              <div class="control-block">
+                <div class="block-head">
+                  <label class="block-label" for="slider-tempo">ความเร็วเพลง (Tempo)</label>
+                  <span class="mono-readout" id="val-tempo">1.00x</span>
+                </div>
+                <div class="preset-row">
+                  <button type="button" class="preset-btn" data-tempo="0.85">0.85x ช้าลง</button>
+                  <button type="button" class="preset-btn active" data-tempo="1">1.00x ปกติ</button>
+                  <button type="button" class="preset-btn" data-tempo="1.15">1.15x เร็วขึ้น</button>
+                </div>
+                <input
+                  type="range"
+                  id="slider-tempo"
+                  min="0.75"
+                  max="1.25"
+                  step="0.05"
+                  value="1"
+                />
+              </div>
+
+              <!-- 3-BAND EQUALIZER + LOUDNESS NORMALIZER -->
+              <div class="control-block full-span">
+                <div class="block-head">
+                  <span class="block-label">Equalizer (ทุ้ม / กลาง / แหลม) &amp; คุมความดัง</span>
+                  <div class="preset-row" role="group" aria-label="พรีเซ็ต EQ">
+                    <button type="button" class="preset-btn active" data-eq="flat">Flat</button>
+                    <button type="button" class="preset-btn" data-eq="karaoke">Karaoke Live</button>
+                    <button type="button" class="preset-btn" data-eq="bass">Warm Bass</button>
+                    <button type="button" class="preset-btn" data-eq="clarity">Clear Vocal</button>
+                  </div>
+                </div>
+
+                <div class="eq-grid">
+                  <div class="slider-row">
+                    <div class="slider-meta">
+                      <label for="slider-eq-low">ทุ้ม (Bass 100Hz)</label>
+                      <span class="mono-readout" id="val-eq-low">0 dB</span>
+                    </div>
+                    <input type="range" id="slider-eq-low" min="-12" max="12" step="1" value="0" />
+                  </div>
+
+                  <div class="slider-row">
+                    <div class="slider-meta">
+                      <label for="slider-eq-mid">กลาง (Mid 1.2kHz)</label>
+                      <span class="mono-readout" id="val-eq-mid">0 dB</span>
+                    </div>
+                    <input type="range" id="slider-eq-mid" min="-12" max="12" step="1" value="0" />
+                  </div>
+
+                  <div class="slider-row">
+                    <div class="slider-meta">
+                      <label for="slider-eq-high">แหลม (Treble 6.5kHz)</label>
+                      <span class="mono-readout" id="val-eq-high">0 dB</span>
+                    </div>
+                    <input type="range" id="slider-eq-high" min="-12" max="12" step="1" value="0" />
+                  </div>
+                </div>
+
+                <label class="toggle-line" for="toggle-normalizer">
+                  <span>คุมความดังเพลงให้สม่ำเสมออัตโนมัติ (Studio Loudness Normalizer / Compressor)</span>
+                  <input type="checkbox" id="toggle-normalizer" checked />
+                </label>
+              </div>
+
+              <!-- WIRELESS PHONE MIC MIXER -->
+              <div class="control-block full-span">
+                <div class="block-head">
+                  <span class="block-label">มิกเซอร์ไมโครโฟนไร้สาย (จากมือถือที่สแกน QR)</span>
+                  <span class="engine-badge" id="mic-count-badge">เชื่อมต่อ 0 ไมค์</span>
+                </div>
+
+                <div class="eq-grid">
+                  <div class="slider-row">
+                    <div class="slider-meta">
+                      <label for="slider-music-vol">เสียงดนตรี (Music)</label>
+                      <span class="mono-readout" id="val-music-vol">100%</span>
+                    </div>
+                    <input type="range" id="slider-music-vol" min="0" max="140" step="1" value="100" />
+                  </div>
+
+                  <div class="slider-row">
+                    <div class="slider-meta">
+                      <label for="slider-mic-vol">เสียงไมค์มือถือ (Mic)</label>
+                      <span class="mono-readout" id="val-mic-vol">55%</span>
+                    </div>
+                    <input type="range" id="slider-mic-vol" min="0" max="150" step="1" value="55" />
+                  </div>
+
+                  <div class="slider-row">
+                    <div class="slider-meta">
+                      <label for="slider-mic-echo">เอคโค่ / รีเวิร์บ (Echo)</label>
+                      <span class="mono-readout" id="val-mic-echo">25%</span>
+                    </div>
+                    <input type="range" id="slider-mic-echo" min="0" max="100" step="1" value="25" />
+                  </div>
+                </div>
+
+                <div class="mic-vu-track" aria-label="ระดับสัญญาณไมโครโฟน">
+                  <div class="mic-vu-fill" id="host-mic-vu"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <!-- RIGHT: SEARCH, QUEUE, FAVORITES & ROOM -->
+      <aside class="songbook-column" aria-label="ค้นหาเพลงและคิวคาราโอเกะ">
+        <section class="panel">
+          <div class="search-box">
+            <form class="search-form" id="search-form">
+              <label for="search-input" class="visually-hidden">
+                ค้นหาเพลง YouTube หรือวางลิงก์
+              </label>
+              <input
+                type="search"
+                id="search-input"
+                class="search-input"
+                placeholder="ค้นหาชื่อเพลง ศิลปิน หรือวางลิงก์ YouTube..."
+                autocomplete="off"
+              />
+              <button type="submit" class="btn btn-primary" id="btn-search-submit">
+                ค้นหา
+              </button>
+            </form>
+
+            <div class="search-options">
+              <label class="toggle-line" for="toggle-karaoke-mode">
+                <input type="checkbox" id="toggle-karaoke-mode" />
+                <span>เน้นเวอร์ชัน Karaoke / Instrumental</span>
+              </label>
+              <button type="button" class="btn btn-ghost btn-sm hidden" id="btn-clear-search">
+                ปิดผลค้นหา
+              </button>
+            </div>
+          </div>
+
+          <!-- Search Results Drawer -->
+          <div class="search-results-drawer hidden" id="search-results-drawer">
+            <div class="drawer-header">
+              <span id="search-status-text">ผลการค้นหา</span>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-close-drawer">
+                ซ่อน
+              </button>
+            </div>
+            <div id="search-results-list" style="display: flex; flex-direction: column; gap: 0.45rem"></div>
+          </div>
+
+          <!-- Tabs -->
+          <div class="tabs-bar" role="tablist">
+            <button
+              type="button"
+              class="tab-btn active"
+              role="tab"
+              aria-selected="true"
+              data-tab="queue"
+            >
+              คิวเพลง <span class="count-badge" id="queue-count">0</span>
+            </button>
+            <button
+              type="button"
+              class="tab-btn"
+              role="tab"
+              aria-selected="false"
+              data-tab="favorites"
+            >
+              เพลงโปรด <span class="count-badge" id="fav-count">0</span>
+            </button>
+            <button
+              type="button"
+              class="tab-btn"
+              role="tab"
+              aria-selected="false"
+              data-tab="room"
+            >
+              ห้อง &amp; ไมค์
+            </button>
+          </div>
+
+          <!-- TAB: QUEUE -->
+          <div id="tab-panel-queue">
+            <div class="queue-toolbar">
+              <span>ลากเพื่อจัดลำดับ หรือกดปุ่มลัดคิว</span>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-clear-queue">
+                ล้างคิวชั่วคราว
+              </button>
+            </div>
+            <div class="list-scroll" id="queue-list">
+              <div class="empty-state">
+                ยังไม่มีเพลงในคิว ค้นหาเพลงด้านบนแล้วกด <strong>+ คิว</strong> เพื่อเริ่มปาร์ตี้ได้เลย
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB: FAVORITES -->
+          <div id="tab-panel-favorites" class="hidden">
+            <div class="list-scroll" id="favorites-list">
+              <div class="empty-state">
+                ยังไม่มีเพลงโปรด กดปุ่ม <strong>♥</strong> บนเพลงที่ชอบเพื่อเก็บไว้พร้อมคีย์เสียงของคุณ
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB: ROOM & MICS -->
+          <div id="tab-panel-room" class="hidden">
+            <div class="list-scroll" id="room-info-panel">
+              <div class="control-block">
+                <div class="block-head">
+                  <span class="block-label">รหัสห้องคาราโอเกะ</span>
+                  <span class="room-code-mono" id="panel-room-code">ยังไม่เปิดห้อง</span>
+                </div>
+                <p class="brand-sub" style="margin: 0">
+                  เปิดห้องเพื่อให้เพื่อนสแกน QR Code จากมือถือมาช่วยเพิ่ม/จัดคิวเพลง และใช้มือถือเป็นไมโครโฟนไร้สายได้ทันที
+                </p>
+                <div style="display: flex; gap: 0.5rem; flex-wrap: wrap">
+                  <button type="button" class="btn btn-primary btn-sm" id="btn-room-qr-inline">
+                    แสดง QR Code ห้อง
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-new-room">
+                    สร้างห้องใหม่
+                  </button>
+                </div>
+              </div>
+
+              <div class="control-block">
+                <div class="block-head">
+                  <span class="block-label">ไมโครโฟนมือถือที่เชื่อมต่ออยู่</span>
+                </div>
+                <div id="connected-mics-list" class="brand-sub">
+                  ยังไม่มีมือถือเชื่อมต่อไมโครโฟน
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </aside>
+    </main>
+
+    <!-- ==================== MOBILE REMOTE & WIRELESS MIC VIEW ==================== -->
+    <main class="remote-shell hidden" id="remote-view">
+      <article class="panel remote-now-card hidden" id="remote-signin-card">
+        <div class="now-playing-label">ต้องลงชื่อเข้าใช้ก่อนใช้งานรีโมต</div>
+        <p style="margin: 0; font-size: 0.9rem; color: var(--text-secondary)">
+          การเข้าร่วมห้องคาราโอเกะ เพิ่ม/จัดคิวเพลง และเชื่อมต่อไมโครโฟนไร้สาย จำเป็นต้องลงชื่อเข้าใช้ด้วย <strong>Google Account</strong> ก่อนครับ
+        </p>
+        <button type="button" class="btn btn-primary" id="btn-remote-signin">
+          เข้าสู่ระบบด้วย Google Account
+        </button>
+      </article>
+
+      <article class="panel remote-now-card">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem">
+          <span class="now-playing-label">
+            ห้อง <span class="room-code-mono" id="remote-room-code">------</span>
+          </span>
+          <span class="engine-badge active" id="remote-sync-badge">เชื่อมต่อสด</span>
+        </div>
+
+        <div>
+          <p class="now-playing-title" id="remote-now-title">ยังไม่มีเพลงกำลังเล่น</p>
+          <div class="now-playing-sub" id="remote-now-sub">ค้นหาเพลงด้านล่างเพื่อส่งขึ้นจอหลัก</div>
+        </div>
+
+        <div style="display: flex; gap: 0.5rem">
+          <button type="button" class="btn btn-secondary btn-sm" id="remote-btn-replay" style="flex: 1">
+            ร้องซ้ำ
+          </button>
+          <button type="button" class="btn btn-primary btn-sm" id="remote-btn-skip" style="flex: 1">
+            ข้ามเพลงถัดไป
+          </button>
+        </div>
+      </article>
+
+      <section class="panel">
+        <div class="tabs-bar" style="grid-template-columns: repeat(2, 1fr)" role="tablist">
+          <button type="button" class="tab-btn active" data-remote-tab="queue">
+            ค้นหา &amp; คิวเพลง <span class="count-badge" id="remote-queue-count">0</span>
+          </button>
+          <button type="button" class="tab-btn" data-remote-tab="mic">
+            ไมโครโฟนไร้สาย
+          </button>
+        </div>
+
+        <!-- Remote Tab: Search + Queue -->
+        <div id="remote-panel-queue">
+          <div class="search-box">
+            <form class="search-form" id="remote-search-form">
+              <label for="remote-search-input" class="visually-hidden">ค้นหาเพลง</label>
+              <input
+                type="search"
+                id="remote-search-input"
+                class="search-input"
+                placeholder="ค้นหาเพลง หรือวางลิงก์ YouTube..."
+                autocomplete="off"
+              />
+              <button type="submit" class="btn btn-primary">ค้นหา</button>
+            </form>
+            <label class="toggle-line" for="remote-toggle-karaoke">
+              <input type="checkbox" id="remote-toggle-karaoke" />
+              <span>เน้นเวอร์ชัน Karaoke / Instrumental</span>
+            </label>
+          </div>
+
+          <div class="search-results-drawer hidden" id="remote-search-drawer">
+            <div class="drawer-header">
+              <span id="remote-search-status">ผลการค้นหา</span>
+              <button type="button" class="btn btn-ghost btn-sm" id="remote-close-drawer">
+                ซ่อน
+              </button>
+            </div>
+            <div id="remote-search-list" style="display: flex; flex-direction: column; gap: 0.45rem"></div>
+          </div>
+
+          <div class="list-scroll" id="remote-queue-list">
+            <div class="empty-state">ยังไม่มีเพลงในคิว</div>
+          </div>
+        </div>
+
+        <!-- Remote Tab: Wireless Mic -->
+        <div id="remote-panel-mic" class="hidden">
+          <div class="mic-stage-card">
+            <button type="button" class="mic-big-btn" id="btn-mobile-mic-toggle">
+              <span style="font-size: 2rem" aria-hidden="true">🎤</span>
+              <span id="mobile-mic-btn-label">เปิดไมค์มือถือ</span>
+            </button>
+
+            <div class="mic-vu-track" style="max-width: 280px">
+              <div class="mic-vu-fill" id="mobile-mic-vu"></div>
+            </div>
+
+            <p id="mobile-mic-status" class="brand-sub" style="margin: 0; font-size: 0.9rem">
+              แตะปุ่มด้านบนเพื่อส่งเสียงร้องจากไมค์มือถือออกลำโพงของเครื่องหลักแบบเรียลไทม์
+            </p>
+
+            <div class="hidden" id="mobile-mic-controls" style="display: flex; gap: 0.6rem">
+              <button type="button" class="btn btn-secondary" id="btn-mobile-mic-mute">
+                ปิดเสียงชั่วคราว (Mute)
+              </button>
+              <button type="button" class="btn btn-danger" id="btn-mobile-mic-stop">
+                วางไมค์
+              </button>
+            </div>
+
+            <div class="mixer-notice" style="text-align: left">
+              <span>
+                <strong>เคล็ดลับเสียงใสไม่หอน:</strong> ยืนห่างจากลำโพงคอมพิวเตอร์เล็กน้อย และปรับ Echo/ความดังไมค์ได้ที่หน้าจอหลักครับ
+              </span>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- ==================== NATIVE MODALS (<dialog closedby="any">) ==================== -->
+    <dialog id="qr-dialog" closedby="any" aria-labelledby="qr-dialog-title">
+      <div class="dialog-body">
+        <div class="dialog-head">
+          <h1 id="qr-dialog-title">สแกน QR Code จากมือถือ</h1>
+          <form method="dialog">
+            <button type="submit" class="btn btn-ghost btn-sm" aria-label="ปิดหน้าต่าง">✕</button>
+          </form>
+        </div>
+
+        <div class="qr-frame">
+          <img id="qr-image" alt="QR Code สำหรับเชื่อมต่อห้องคาราโอเกะจากมือถือ" />
+        </div>
+
+        <div style="text-align: center">
+          <div class="brand-sub">รหัสห้อง (Room Code)</div>
+          <div class="room-code-mono" id="dialog-room-code" style="font-size: 1.55rem">------</div>
+        </div>
+
+        <p class="brand-sub" style="margin: 0; text-align: center">
+          ให้เพื่อนสแกนเพื่อช่วยกันค้นหา/เพิ่ม/ลัดคิวเพลง หรือเปิดโหมด <strong>ไมโครโฟนไร้สาย</strong> จากมือถือได้ทันที
+        </p>
+
+        <div class="copy-link-row">
+          <label for="dialog-remote-url" class="visually-hidden">ลิงก์ห้องสำหรับมือถือ</label>
+          <input type="text" id="dialog-remote-url" readonly />
+          <button type="button" class="btn btn-primary btn-sm" id="btn-copy-remote-url">
+            คัดลอกลิงก์
+          </button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="dsp-connect-dialog" closedby="any" aria-labelledby="dsp-connect-title">
+      <div class="dialog-body">
+        <div class="dialog-head">
+          <h1 id="dsp-connect-title">เชื่อมต่อระบบตัดเสียงร้อง &amp; ปรับเสียง</h1>
+          <form method="dialog">
+            <button type="submit" class="btn btn-ghost btn-sm" aria-label="ปิดหน้าต่าง">✕</button>
+          </form>
+        </div>
+
+        <p class="brand-sub" style="margin: 0; font-size: 0.85rem">
+          เบราว์เซอร์ไม่อนุญาตให้ดึงเสียงจาก YouTube ในหน้าเดียวกันตรง ๆ ทำตาม 2 ขั้นตอนด้านล่าง (ใช้เวลา 5 วินาทีบน Chrome/Edge) เพื่อให้ปุ่มตัดเสียงร้อง ปรับเสียงไกด์ ปรับคีย์ และ EQ ทำงานได้ครบทุกปุ่มครับ
+        </p>
+
+        <div class="wizard-step" id="dsp-step-1-card">
+          <div class="wizard-step-head">
+            <span>ขั้นที่ 1: เปิดแท็บ YouTube Player แยก</span>
+            <span class="engine-badge" id="dsp-step-1-badge">ยังไม่เปิด</span>
+          </div>
+          <p>
+            กดปุ่มเพื่อเปิดแท็บ <strong>🎵 StageVox Player</strong> (สามารถลากไปเปิดเต็มจอบนทีวีได้ด้วย) แล้วคลิกกลับมาที่แท็บหลักนี้
+          </p>
+          <div>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-dsp-step-1">
+              1. เปิดแท็บ StageVox Player
+            </button>
+          </div>
+        </div>
+
+        <div class="wizard-step" id="dsp-step-2-card">
+          <div class="wizard-step-head">
+            <span>ขั้นที่ 2: ดึงเสียงจากแท็บเข้าสตูดิโอมิกซ์</span>
+            <span class="engine-badge" id="dsp-step-2-badge">รอเชื่อมต่อ</span>
+          </div>
+          <p>
+            กดปุ่มด้านล่าง แล้วเลือกแท็บ <strong>"🎵 StageVox Player"</strong> ในหน้าต่าง Chrome/Edge พร้อมตรวจสอบว่าเปิด <strong>Share tab audio (แชร์เสียงแท็บ)</strong> แล้วกด Share (ระบบจะปิดเสียงต้นฉบับของแท็บนั้นให้อัตโนมัติ ไม่เกิดเสียงซ้อน)
+          </p>
+          <div>
+            <button type="button" class="btn btn-emerald btn-sm" id="btn-dsp-step-2">
+              2. เลือกแท็บ StageVox Player เพื่อตัดเสียงร้อง
+            </button>
+          </div>
+        </div>
+
+        <div class="dialog-error-box hidden" id="dsp-connect-error" role="alert"></div>
+
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap">
+          <span class="brand-sub">หรือเปิดไฟล์ MP3/MP4 จากเครื่องเพื่อตัดเสียงร้องทันที</span>
+          <form method="dialog">
+            <button type="submit" class="btn btn-secondary btn-sm">ปิด</button>
+          </form>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="auth-required-dialog" closedby="any" aria-labelledby="auth-req-title">
+      <div class="dialog-body">
+        <div class="dialog-head">
+          <h1 id="auth-req-title">ต้องลงชื่อเข้าใช้ด้วย Google Account ก่อน</h1>
+          <form method="dialog">
+            <button type="submit" class="btn btn-ghost btn-sm" aria-label="ปิดหน้าต่าง">✕</button>
+          </form>
+        </div>
+
+        <div class="auth-explain-card" id="auth-req-message">
+          ฟีเจอร์สร้างห้อง QR Code สำหรับให้เพื่อนสแกนจัดคิวเพลงและใช้มือถือเป็นไมโครโฟนไร้สาย จำเป็นต้องลงชื่อเข้าใช้ด้วย <strong>Google Account</strong> ก่อน เพื่อสร้างห้องส่วนตัวและซิงก์คิวเพลงแบบเรียลไทม์ครับ
+        </div>
+
+        <div class="dialog-error-box hidden" id="auth-req-error" role="alert"></div>
+
+        <div style="display: flex; justify-content: flex-end; gap: 0.5rem; flex-wrap: wrap">
+          <form method="dialog">
+            <button type="submit" class="btn btn-secondary">ไว้ทีหลัง</button>
+          </form>
+          <button type="button" class="btn btn-primary" id="btn-auth-req-continue">
+            Sign in with Google เพื่อดำเนินการต่อ
+          </button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="join-room-dialog" closedby="any" aria-labelledby="join-room-title">
+      <div class="dialog-body">
+        <div class="dialog-head">
+          <h1 id="join-room-title">เข้าห้องคาราโอเกะด้วยรหัส</h1>
+          <form method="dialog">
+            <button type="submit" class="btn btn-ghost btn-sm" aria-label="ปิดหน้าต่าง">✕</button>
+          </form>
+        </div>
+
+        <form id="join-room-form" style="display: flex; flex-direction: column; gap: 0.85rem">
+          <div>
+            <label for="join-room-input" class="block-label" style="display: block; margin-bottom: 0.4rem">
+              กรอกรหัสห้อง 6 หลัก
+            </label>
+            <input
+              type="text"
+              id="join-room-input"
+              class="search-input"
+              maxlength="6"
+              placeholder="เช่น KTV82A"
+              style="width: 100%; text-transform: uppercase; font-family: var(--font-mono); letter-spacing: 0.14em"
+              required
+              autofocus
+            />
+          </div>
+
+          <div style="display: flex; justify-content: flex-end; gap: 0.5rem">
+            <button type="button" class="btn btn-secondary" id="btn-cancel-join">ยกเลิก</button>
+            <button type="submit" class="btn btn-primary">เข้าห้องรีโมต &amp; ไมค์</button>
+          </div>
+        </form>
+      </div>
+    </dialog>
+
+    <div class="toast-container" id="toast-container" aria-live="polite"></div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

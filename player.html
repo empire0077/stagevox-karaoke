@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="th">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>🎵 StageVox Player (เลือกแท็บนี้เพื่อตัดเสียงร้อง)</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Prompt:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      body {
+        background: #08090c;
+        color: #f3f1ec;
+        font-family: 'Prompt', system-ui, sans-serif;
+        height: 100dvh;
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+      }
+      .stage-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        padding: 0.65rem 1.25rem;
+        background: linear-gradient(180deg, rgba(14, 15, 19, 0.96), rgba(14, 15, 19, 0.72));
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        z-index: 2;
+      }
+      .stage-brand {
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+        min-width: 0;
+      }
+      .stage-badge {
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 0.78rem;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        color: #0e0f12;
+        background: #eab04d;
+        padding: 0.2rem 0.55rem;
+        border-radius: 6px;
+        flex-shrink: 0;
+      }
+      .now-title {
+        font-size: 0.98rem;
+        font-weight: 600;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .next-info {
+        font-size: 0.82rem;
+        color: #a8abb5;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 44vw;
+      }
+      .stage-wrap {
+        position: relative;
+        flex: 1;
+        width: 100%;
+        background: #000;
+      }
+      #yt-stage-player {
+        width: 100%;
+        height: 100%;
+      }
+      .idle-overlay {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 0.85rem;
+        text-align: center;
+        padding: 2rem;
+        background: radial-gradient(circle at 50% 40%, #1c1a16 0%, #090a0d 72%);
+      }
+      .idle-overlay.hidden {
+        display: none;
+      }
+      .idle-overlay h1 {
+        font-size: clamp(1.45rem, 3vw, 2.2rem);
+        font-weight: 600;
+        color: #f5c469;
+      }
+      .idle-overlay p {
+        color: #b4b7c2;
+        max-width: 500px;
+        line-height: 1.6;
+      }
+      .hint-chip {
+        margin-top: 0.25rem;
+        padding: 0.6rem 1.15rem;
+        border-radius: 999px;
+        background: rgba(45, 212, 160, 0.14);
+        border: 1px solid rgba(45, 212, 160, 0.35);
+        color: #7df0c8;
+        font-size: 0.9rem;
+        font-weight: 500;
+      }
+    </style>
+  </head>
+  <body>
+    <header class="stage-bar">
+      <div class="stage-brand">
+        <span class="stage-badge" id="room-badge">STAGEVOX PLAYER</span>
+        <span class="now-title" id="now-title">พร้อมเชื่อมต่อเสียง YouTube</span>
+      </div>
+      <div class="next-info" id="next-info">
+        กลับไปที่แท็บ StageVox หลัก แล้วกดขั้นตอนที่ 2 เพื่อเชื่อมต่อเสียงจากแท็บนี้
+      </div>
+    </header>
+
+    <main class="stage-wrap">
+      <div id="yt-stage-player"></div>
+      <div class="idle-overlay" id="idle-overlay">
+        <h1>เปิดแท็บ StageVox Player เรียบร้อยแล้ว!</h1>
+        <p>
+          แท็บนี้ทำหน้าที่เล่นวิดีโอ YouTube (และลากไปเปิดเต็มจอบนทีวีได้)
+          เพื่อส่งสัญญาณเสียงเข้าสู่ระบบตัดเสียงร้อง ปรับคีย์ และปรับ EQ บนแท็บหลัก
+        </p>
+        <div class="hint-chip">
+          ✓ กลับไปที่แท็บหลัก แล้วกด "ขั้นที่ 2: เชื่อมต่อเสียง" และเลือกแท็บนี้ได้เลย
+        </div>
+      </div>
+    </main>
+
+    <script>
+      const params = new URLSearchParams(window.location.search);
+      const channelName = params.get('ch') || 'stagevox-player-default';
+      const roomCode = params.get('room') || '';
+      const initialVideo = params.get('v') || '';
+      const initialStart = Number(params.get('t') || 0);
+      const initialTitle = params.get('title') || '';
+
+      if (roomCode) {
+        document.getElementById('room-badge').textContent = `ROOM ${roomCode}`;
+      }
+
+      const channel = new BroadcastChannel(channelName);
+      let player = null;
+      let ytReady = false;
+      let pendingLoad = initialVideo
+        ? { videoId: initialVideo, startSeconds: initialStart, title: initialTitle || 'กำลังโหลดเพลง...' }
+        : null;
+
+      function post(type, payload = {}) {
+        channel.postMessage({ type, ...payload });
+      }
+
+      function applyLoad({ videoId, startSeconds = 0, title, nextTitle, tempo }) {
+        if (!videoId) return;
+        document.getElementById('idle-overlay').classList.add('hidden');
+        if (title) {
+          document.getElementById('now-title').textContent = title;
+        }
+        if (nextTitle !== undefined) {
+          document.getElementById('next-info').textContent = nextTitle
+            ? `เพลงถัดไป: ${nextTitle}`
+            : 'ยังไม่มีเพลงถัดไปในคิว';
+        }
+        if (!ytReady || !player) {
+          pendingLoad = { videoId, startSeconds, title, nextTitle, tempo };
+          return;
+        }
+        player.loadVideoById({
+          videoId,
+          startSeconds: Math.max(0, Math.floor(Number(startSeconds) || 0)),
+        });
+        if (tempo) {
+          try {
+            player.setPlaybackRate(Number(tempo));
+          } catch {}
+        }
+      }
+
+      channel.onmessage = (event) => {
+        const msg = event.data || {};
+        if (msg.type === 'PING') {
+          post('PONG', { ready: ytReady });
+        } else if (msg.type === 'LOAD_VIDEO') {
+          applyLoad(msg);
+        } else if (msg.type === 'PLAY' && player) {
+          player.playVideo();
+        } else if (msg.type === 'PAUSE' && player) {
+          player.pauseVideo();
+        } else if (msg.type === 'REPLAY' && player) {
+          player.seekTo(0, true);
+          player.playVideo();
+        } else if (msg.type === 'SET_RATE' && player) {
+          try {
+            player.setPlaybackRate(Number(msg.rate || 1));
+          } catch {}
+        } else if (msg.type === 'NEXT_META') {
+          document.getElementById('next-info').textContent = msg.nextTitle
+            ? `เพลงถัดไป: ${msg.nextTitle}`
+            : 'ยังไม่มีเพลงถัดไปในคิว';
+        }
+      };
+
+      // Announce tab open immediately even before YT iframe finishes loading
+      post('PLAYER_OPENED');
+
+      window.onYouTubeIframeAPIReady = () => {
+        player = new YT.Player('yt-stage-player', {
+          width: '100%',
+          height: '100%',
+          playerVars: {
+            autoplay: 1,
+            rel: 0,
+            modestbranding: 1,
+            playsinline: 1,
+            origin: window.location.origin,
+          },
+          events: {
+            onReady: () => {
+              ytReady = true;
+              post('PLAYER_READY');
+              if (pendingLoad) {
+                const load = pendingLoad;
+                pendingLoad = null;
+                applyLoad(load);
+              }
+            },
+            onStateChange: (e) => {
+              post('STATE_CHANGE', { state: e.data });
+            },
+            onError: (e) => {
+              post('PLAYER_ERROR', { code: e.data });
+            },
+          },
+        });
+      };
+
+      const tag = document.createElement('script');
+      tag.src = 'https://www.youtube.com/iframe_api';
+      document.head.appendChild(tag);
+
+      window.addEventListener('beforeunload', () => {
+        post('PLAYER_CLOSED');
+      });
+    </script>
+  </body>
+</html>
