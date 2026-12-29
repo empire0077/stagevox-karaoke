@@ -286,6 +286,58 @@ a:focus-visible {
   overflow: hidden;
 }
 
+/* === ROOM CARD === */
+.room-card {
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: 0.6rem;
+}
+.room-card h2,
+.room-card p {
+  margin: 0;
+}
+.room-card h2 {
+  font-size: 1.1rem;
+}
+.room-card-live {
+  flex-direction: row;
+  align-items: center;
+  gap: 1rem;
+}
+.room-card-live img {
+  width: 132px;
+  height: 132px;
+  border-radius: var(--radius-sm);
+  background: #fff;
+  cursor: zoom-in;
+  flex-shrink: 0;
+}
+.room-card-code {
+  font-family: var(--font-mono);
+  font-size: 2rem;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.08em;
+  color: var(--accent-gold-bright);
+}
+.room-code-input {
+  width: 100%;
+  font-family: var(--font-mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.remote-shell.needs-join > :not(#guest-join-form),
+.remote-shell:not(.needs-join) > #guest-join-form {
+  display: none;
+}
+
+#ai-progress-banner {
+  border-radius: 0;
+  border-width: 0 0 1px;
+}
+
 /* === VIDEO STAGE === */
 .player-shell {
   position: relative;
@@ -1159,7 +1211,7 @@ dialog::backdrop {
   .eq-grid {
     grid-template-columns: 1fr;
   }
-  .brand-sub {
+  .app-header .brand-sub {
     display: none;
   }
 }

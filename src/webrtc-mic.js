@@ -32,6 +32,7 @@ export async function startMobileMic({
   roomId,
   roomOwnerId,
   user,
+  singerName,
   onStateChange,
   onLevel,
 }) {
@@ -108,17 +109,22 @@ export async function startMobileMic({
     await sendCandidate(serialized);
   };
 
+  let reported = '';
+  const report = (state) => {
+    if (state !== reported) onStateChange?.(state);
+    reported = state;
+  };
   const reportConnState = () => {
     if (stopped) return;
     const state = pc.connectionState || pc.iceConnectionState;
     if (state === 'connected' || pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
-      onStateChange?.('connected');
+      report('connected');
     } else if (
       state === 'failed' ||
       state === 'disconnected' ||
       pc.iceConnectionState === 'failed'
     ) {
-      onStateChange?.('disconnected');
+      report('disconnected');
     }
   };
   pc.onconnectionstatechange = reportConnState;
@@ -135,7 +141,7 @@ export async function startMobileMic({
       roomId,
       roomOwnerId,
       senderUid: user.uid,
-      senderName: String(user.displayName || 'Singer').slice(0, 80),
+      senderName: String(singerName || 'Singer').slice(0, 80),
       status: 'offering',
       offerSdp: offer.sdp || '',
       answerSdp: '',

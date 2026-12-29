@@ -20,7 +20,9 @@ import {
   auth,
   OperationType,
   handleFirestoreError,
-  ensureSignedIn,
+  signInWithGoogle,
+  signInAsGuest,
+  getMemberToken,
   signOutUser,
   onAuthStateChanged,
   getStandaloneUrl,
@@ -28,11 +30,12 @@ import {
 } from './firebase.js';
 import { StudioAudioEngine } from './audio-engine.js';
 import { startMobileMic, watchRoomMics } from './webrtc-mic.js';
+import { VideoClock, chooseVideoRate } from './video-sync.js';
 import {
+  setAiTokenProvider,
   probeAiHelper,
   requestAiSeparate,
   getAiStatus,
-  getAiStemUrls,
   initExtensionBridge,
 } from './companions.js';
 
@@ -129,7 +132,8 @@ const audioEngine = new StudioAudioEngine();
 
 const appState = {
   user: null,
-  mode: initialRoomParam && initialModeParam === 'remote' ? 'remote' : 'host',
+  mode: initialModeParam,
+  nickname: localStorage.getItem('stagevox_nickname') || '',
   roomCode: initialRoomParam || '',
   roomData: null,
   queue: [],
@@ -161,7 +165,8 @@ const appState = {
   // Companion Local AI Helper (Demucs) & Chrome Extension bridge
   aiHelperConnected: false,
   aiHelperInfo: null,
-  aiPollTimer: null,
+  aiRun: 0, // changes whenever a newer song (or none) should own the AI result
+  waitingForAi: false, // video is held until the separated tracks are ready
   aiSyncTimer: null,
   aiPreRequested: new Set(),
   extInstalled: false,
@@ -207,6 +212,7 @@ const dom = {
   btnDisableDsp: document.getElementById('btn-disable-dsp'),
   aiProgressBanner: document.getElementById('ai-progress-banner'),
   aiProgressText: document.getElementById('ai-progress-text'),
+  btnPlayOriginal: document.getElementById('btn-play-original'),
   aiProgressBar: document.getElementById('ai-progress-bar'),
   localFileInput: document.getElementById('local-file-input'),
   spectrumCanvas: document.getElementById('spectrum-canvas'),
@@ -247,8 +253,18 @@ const dom = {
   queueList: document.getElementById('queue-list'),
   favoritesList: document.getElementById('favorites-list'),
 
+  // Host room card
+  roomWelcome: document.getElementById('room-welcome'),
+  roomCard: document.getElementById('room-card'),
+  roomCardQr: document.getElementById('room-card-qr'),
+  roomCardCode: document.getElementById('room-card-code'),
+  roomCardHost: document.getElementById('room-card-host'),
+
   // Remote view
-  remoteSigninCard: document.getElementById('remote-signin-card'),
+  guestJoinForm: document.getElementById('guest-join-form'),
+  guestJoinCode: document.getElementById('guest-join-code'),
+  guestJoinName: document.getElementById('guest-join-name'),
+  guestJoinError: document.getElementById('guest-join-error'),
   remoteRoomCode: document.getElementById('remote-room-code'),
   remoteNowTitle: document.getElementById('remote-now-title'),
   remoteNowSub: document.getElementById('remote-now-sub'),
@@ -292,47 +308,81 @@ const dom = {
   joinRoomDialog: document.getElementById('join-room-dialog'),
   joinRoomForm: document.getElementById('join-room-form'),
   joinRoomInput: document.getElementById('join-room-input'),
+  joinRoomName: document.getElementById('join-room-name'),
 };
+
+// ==================== WHO IS USING THIS DEVICE ====================
+/** Members signed in with Google and can host. Guests only have a nickname. */
+function isMember() {
+  return Boolean(appState.user && !appState.user.isAnonymous);
+}
+
+function isRoomOwner() {
+  return Boolean(appState.user && appState.roomData?.ownerId === appState.user.uid);
+}
+
+function singerName() {
+  const nickname = appState.mode === 'remote' || !isMember() ? appState.nickname : '';
+  return nickname || appState.user?.displayName || 'Singer';
+}
+
+function saveNickname(name) {
+  appState.nickname = name.trim().slice(0, 40);
+  localStorage.setItem('stagevox_nickname', appState.nickname);
+}
 
 // ==================== VIEW SWITCHING ====================
 function updateViewMode() {
-  if (appState.mode === 'remote') {
-    dom.hostView.classList.add('hidden');
-    dom.remoteView.classList.remove('hidden');
-    dom.btnToggleView.classList.remove('hidden');
-    dom.btnToggleView.textContent = 'กลับหน้าจอหลัก (Stage)';
-    dom.remoteRoomCode.textContent = appState.roomCode || '------';
-    if (!appState.user) {
-      dom.remoteSigninCard.classList.remove('hidden');
-    }
-  } else {
-    dom.remoteView.classList.add('hidden');
-    dom.hostView.classList.remove('hidden');
-    if (appState.roomCode) {
-      dom.btnToggleView.classList.remove('hidden');
-      dom.btnToggleView.textContent = 'โหมดรีโมตมือถือ';
-    } else {
-      dom.btnToggleView.classList.add('hidden');
-    }
+  const remote = appState.mode === 'remote';
+  dom.hostView.classList.toggle('hidden', remote);
+  dom.remoteView.classList.toggle('hidden', !remote);
+  // Guests have no stage of their own to switch to
+  dom.btnToggleView.classList.toggle('hidden', !(appState.roomCode && isRoomOwner()));
+  dom.btnToggleView.textContent = remote ? 'กลับหน้าจอหลัก (Stage)' : 'โหมดรีโมตมือถือ';
+
+  const joined = Boolean(appState.user && appState.roomData);
+  // Phones on the join form should see just the form
+  dom.btnJoinRoomOpen.classList.toggle('hidden', remote);
+  dom.btnOpenQr.classList.toggle('hidden', remote && !joined);
+  dom.btnAuth.classList.toggle('hidden', remote && !appState.user);
+  dom.remoteView.classList.toggle('needs-join', !joined);
+  if (!joined) {
+    if (appState.roomCode) dom.guestJoinCode.value = appState.roomCode;
+    if (!dom.guestJoinName.value) dom.guestJoinName.value = appState.nickname;
   }
   syncHostMicListener();
 }
 
 function updateRoomHeaderUI() {
-  if (appState.roomCode) {
-    dom.headerRoomLabel.textContent = 'QR ห้อง';
-    dom.headerRoomCode.textContent = appState.roomCode;
-    dom.headerRoomCode.classList.remove('hidden');
-    dom.roomStatusDot.classList.add('live');
-    dom.panelRoomCode.textContent = appState.roomCode;
-    dom.remoteRoomCode.textContent = appState.roomCode;
-  } else {
-    dom.headerRoomLabel.textContent = 'เปิดห้อง QR';
-    dom.headerRoomCode.classList.add('hidden');
-    dom.roomStatusDot.classList.remove('live');
-    dom.panelRoomCode.textContent = 'ยังไม่เปิดห้อง';
+  const code = appState.roomData ? appState.roomCode : '';
+  dom.headerRoomLabel.textContent = code ? 'QR ห้อง' : 'เปิดห้อง QR';
+  dom.headerRoomCode.textContent = code;
+  dom.headerRoomCode.classList.toggle('hidden', !code);
+  dom.roomStatusDot.classList.toggle('live', Boolean(code));
+  dom.panelRoomCode.textContent = code || 'ยังไม่เปิดห้อง';
+  dom.remoteRoomCode.textContent = code || '------';
+
+  dom.roomWelcome.classList.toggle('hidden', Boolean(code));
+  dom.roomCard.classList.toggle('hidden', !code);
+  if (code) {
+    dom.roomCardCode.textContent = code;
+    dom.roomCardHost.textContent = appState.roomData.hostName || '';
+    makeRoomQr(code)
+      .then(({ image }) => {
+        if (appState.roomCode === code) dom.roomCardQr.src = image;
+      })
+      .catch((err) => console.error('QR generation failed:', err));
   }
   updateViewMode();
+}
+
+function setRoomInUrl(code) {
+  const url = new URL(window.location.href);
+  if (code) url.searchParams.set('room', code);
+  else url.searchParams.delete('room');
+  if (appState.mode === 'remote') url.searchParams.set('mode', 'remote');
+  else url.searchParams.delete('mode');
+  window.history.replaceState({}, '', url);
 }
 
 // ==================== AUTH FLOW ====================
@@ -345,17 +395,9 @@ const AUTH_REASONS = {
     title: 'สร้างคิวเพลงคาราโอเกะต้องลงชื่อเข้าใช้ก่อน',
     html: 'การเพิ่มเพลงเข้าคิวคาราโอเกะที่ซิงก์กับห้องและอุปกรณ์อื่น จำเป็นต้องลงชื่อเข้าใช้ด้วย <strong>Google Account</strong> ก่อนครับ',
   },
-  join: {
-    title: 'เข้าห้องคาราโอเกะต้องลงชื่อเข้าใช้ก่อน',
-    html: 'การเข้าร่วมห้องด้วยรหัสหรือสแกน QR Code เพื่อช่วยเพิ่มคิวเพลงและใช้ไมค์มือถือ จำเป็นต้องลงชื่อเข้าใช้ด้วย <strong>Google Account</strong> ก่อนครับ',
-  },
   favorite: {
     title: 'บันทึกเพลงโปรดต้องลงชื่อเข้าใช้ก่อน',
     html: 'การบันทึก <strong>เพลงโปรดพร้อมคีย์เสียงและระดับเสียงไกด์ประจำตัว</strong> จำเป็นต้องลงชื่อเข้าใช้ด้วย <strong>Google Account</strong> ก่อนครับ',
-  },
-  mic: {
-    title: 'เปิดไมโครโฟนไร้สายต้องลงชื่อเข้าใช้ก่อน',
-    html: 'การเชื่อมต่อ <strong>ไมโครโฟนไร้สายจากมือถือ</strong> เข้าสู่ลำโพงของห้องคาราโอเกะ จำเป็นต้องลงชื่อเข้าใช้ด้วย <strong>Google Account</strong> ก่อนครับ',
   },
   default: {
     title: 'ต้องลงชื่อเข้าใช้ด้วย Google Account ก่อน',
@@ -373,7 +415,7 @@ function showAuthFallback(reason) {
 }
 
 function promptSignInThen(reasonKey, onSignedIn) {
-  if (appState.user) {
+  if (isMember()) {
     return Promise.resolve(onSignedIn?.(appState.user));
   }
   const info = AUTH_REASONS[reasonKey] || AUTH_REASONS.default;
@@ -388,11 +430,18 @@ function promptSignInThen(reasonKey, onSignedIn) {
 
 async function performGoogleSignInDirect() {
   try {
-    const user = await ensureSignedIn();
+    const result = await signInWithGoogle();
+    const user = result?.user || null;
     if (user) {
+      appState.user = user;
       dom.authFallbackBanner.classList.add('hidden');
       dom.authReqError.classList.add('hidden');
-      showToast(`ลงชื่อเข้าใช้แล้ว: ${user.displayName || 'พร้อมใช้งาน'}`, 'success');
+      showToast(
+        result.isNewMember
+          ? `สมัครสมาชิกให้เรียบร้อยแล้ว ยินดีต้อนรับคุณ${user.displayName || ''}`
+          : `ยินดีต้อนรับกลับ คุณ${user.displayName || ''}`,
+        'success'
+      );
     }
     return user;
   } catch (err) {
@@ -421,7 +470,7 @@ async function performGoogleSignInDirect() {
 }
 
 async function requireAuthForAction(reasonKey = 'default') {
-  if (appState.user) return appState.user;
+  if (isMember()) return appState.user;
   promptSignInThen(reasonKey, null);
   return null;
 }
@@ -437,52 +486,91 @@ function detachFirestoreListeners() {
   appState.unsubHostMics = null;
 }
 
+let signedInUid = null;
+
 onAuthStateChanged(auth, async (user) => {
+  const leaving = signedInUid !== null && signedInUid !== user?.uid;
+  signedInUid = user?.uid ?? null;
   appState.user = user;
   detachFirestoreListeners();
-
-  if (user) {
-    dom.btnAuth.textContent = `${(user.displayName || 'บัญชี').split(' ')[0]} • ออก`;
-    dom.btnAuth.classList.remove('btn-primary');
-    dom.btnAuth.classList.add('btn-secondary');
-    dom.authFallbackBanner.classList.add('hidden');
-    dom.remoteSigninCard.classList.add('hidden');
-
-    subscribeFavorites(user.uid);
-
-    if (appState.roomCode) {
-      await attachToRoom(appState.roomCode);
+  if (leaving) {
+    if (appState.mode === 'host') {
+      appState.roomCode = '';
+      setRoomInUrl('');
     }
-  } else {
-    dom.btnAuth.textContent = 'Sign in with Google';
-    dom.btnAuth.classList.remove('btn-secondary');
-    dom.btnAuth.classList.add('btn-primary');
-    if (appState.mode === 'remote') {
-      dom.remoteSigninCard.classList.remove('hidden');
-    }
-    appState.favorites = [];
-    appState.queue = [];
-    appState.roomData = null;
-    renderQueue();
-    renderFavorites();
+    await appState.mobileMic?.stop();
+  }
+  appState.roomData = null;
+  appState.queue = [];
+  appState.favorites = [];
+  renderQueue();
+  renderFavorites();
+
+  dom.btnAuth.textContent = !user
+    ? 'Sign in with Google'
+    : isMember()
+      ? `${(user.displayName || 'บัญชี').split(' ')[0]} • ออก`
+      : `${appState.nickname || 'แขก'} • ออก`;
+  dom.btnAuth.classList.toggle('btn-primary', !user);
+  dom.btnAuth.classList.toggle('btn-secondary', Boolean(user));
+  updateRoomHeaderUI();
+  audioEngine.onStateChange(audioEngine.getStatus()); // AI availability depends on the account
+  if (!user) return;
+
+  dom.authFallbackBanner.classList.add('hidden');
+  if (isMember()) subscribeFavorites(user.uid);
+
+  if (appState.mode === 'remote') {
+    if (appState.roomCode) await attachToRoom(appState.roomCode);
+  } else if (isMember()) {
+    await ensureHostRoom();
   }
 });
 
 // ==================== FIRESTORE ROOM & QUEUE SYNC ====================
-async function ensureHostRoom() {
-  const user = await requireAuthForAction();
-  if (!user) return null;
+const ROOM_REUSE_MS = 12 * 60 * 60 * 1000;
+let roomOpening = null;
 
-  if (appState.roomCode && appState.roomData?.ownerId === user.uid) {
-    return appState.roomCode;
+/** Returns the host's room code, opening a room when there is none. */
+async function ensureHostRoom({ fresh = false } = {}) {
+  const user = await requireAuthForAction('qr');
+  if (!user) return null;
+  if (!fresh && appState.roomCode && isRoomOwner()) return appState.roomCode;
+  // Signing in and pressing the QR button both land here; open only one room
+  roomOpening ??= openHostRoom(user, fresh).finally(() => {
+    roomOpening = null;
+  });
+  return roomOpening;
+}
+
+async function openHostRoom(user, fresh) {
+  const storageKey = `stagevox_room_${user.uid}`;
+  if (!fresh) {
+    if (appState.roomCode && (await attachToRoom(appState.roomCode, { quiet: true }))) {
+      if (!isRoomOwner()) {
+        // A link to someone else's room: take part as a singer, not as its stage
+        appState.mode = 'remote';
+        setRoomInUrl(appState.roomCode);
+        updateRoomHeaderUI();
+      }
+      return appState.roomCode;
+    }
+    const last = JSON.parse(localStorage.getItem(storageKey) || 'null');
+    if (
+      last &&
+      Date.now() - last.openedAt < ROOM_REUSE_MS &&
+      (await attachToRoom(last.code, { quiet: true })) &&
+      isRoomOwner()
+    ) {
+      setRoomInUrl(last.code);
+      return last.code;
+    }
   }
 
   const code = generateRoomCode();
   const nowIso = new Date().toISOString();
-  const roomRef = doc(db, 'rooms', code);
-
   try {
-    await setDoc(roomRef, {
+    await setDoc(doc(db, 'rooms', code), {
       ownerId: user.uid,
       hostName: String(user.displayName || 'Host').slice(0, 80),
       roomCode: code,
@@ -503,22 +591,56 @@ async function ensureHostRoom() {
       updatedAt: nowIso,
     });
   } catch (err) {
+    showToast('เปิดห้องไม่สำเร็จ กรุณาลองใหม่อีกครั้ง', 'error');
     handleFirestoreError(err, OperationType.CREATE, `rooms/${code}`);
   }
 
-  appState.roomCode = code;
-  const nextUrl = new URL(window.location.href);
-  nextUrl.searchParams.set('room', code);
-  nextUrl.searchParams.delete('mode');
-  window.history.replaceState({}, '', nextUrl.toString());
-
-  await attachToRoom(code);
-  showToast(`สร้างห้องคาราโอเกะ ${code} เรียบร้อย`, 'success');
+  if (!(await attachToRoom(code))) return null;
+  localStorage.setItem(storageKey, JSON.stringify({ code, openedAt: Date.now() }));
+  setRoomInUrl(code);
+  showToast(`เปิดห้องคาราโอเกะ ${code} แล้ว ให้เพื่อนสแกน QR ได้เลย`, 'success');
   return code;
 }
 
-async function attachToRoom(roomCode) {
-  if (!appState.user || !roomCode) return;
+/** Join someone's room with its code and a nickname; no account needed. */
+async function joinRoomAsGuest(rawCode, name) {
+  dom.guestJoinError.classList.add('hidden');
+  const code = rawCode.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const problem =
+    code.length !== 6
+      ? 'กรุณากรอกเลขห้อง 6 หลัก'
+      : !name.trim()
+        ? 'กรุณากรอกชื่อเล่น'
+        : '';
+  if (problem) {
+    showToast(problem, 'error');
+    return false;
+  }
+
+  saveNickname(name);
+  appState.mode = 'remote';
+  appState.roomData = null;
+  appState.roomCode = code;
+  setRoomInUrl(code);
+  updateRoomHeaderUI();
+  try {
+    if (appState.user) return Boolean(await attachToRoom(code));
+    await signInAsGuest(); // onAuthStateChanged enters the room
+    return true;
+  } catch (err) {
+    console.error('Guest sign-in failed:', err);
+    dom.guestJoinError.textContent =
+      err?.code === 'auth/operation-not-allowed' || err?.code === 'auth/admin-restricted-operation'
+        ? 'ระบบยังไม่ได้เปิดให้แขกเข้าห้อง (เจ้าของเว็บต้องเปิด Anonymous ใน Firebase Authentication)'
+        : 'เข้าห้องไม่สำเร็จ กรุณาตรวจอินเทอร์เน็ตแล้วลองใหม่';
+    dom.guestJoinError.classList.remove('hidden');
+    return false;
+  }
+}
+
+/** Enters a room and follows it live. Returns true once inside. */
+async function attachToRoom(roomCode, { quiet = false } = {}) {
+  if (!appState.user || !roomCode) return false;
 
   appState.unsubRoom?.();
   appState.unsubQueue?.();
@@ -528,11 +650,13 @@ async function attachToRoom(roomCode) {
   try {
     const snap = await getDoc(roomRef);
     if (!snap.exists()) {
-      showToast(`ไม่พบห้องรหัส ${roomCode}`, 'error');
-      return;
+      appState.roomCode = '';
+      appState.roomData = null;
+      if (!quiet) showToast(`ไม่พบห้องรหัส ${roomCode}`, 'error');
+      updateRoomHeaderUI();
+      return false;
     }
     const data = snap.data();
-    appState.roomData = data;
     appState.lastCommandId = String(data.lastCommandId || '');
 
     // Self-join active room memberIds if joining via QR / 6-char room code
@@ -547,9 +671,10 @@ async function attachToRoom(roomCode) {
         updatedAt: new Date().toISOString(),
       });
     }
+    appState.roomData = data;
   } catch (err) {
+    showToast('เข้าห้องไม่สำเร็จ ห้องอาจเต็มหรือปิดแล้ว', 'error');
     handleFirestoreError(err, OperationType.GET, `rooms/${roomCode}`);
-    return;
   }
 
   appState.roomCode = roomCode;
@@ -619,6 +744,7 @@ async function attachToRoom(roomCode) {
   );
 
   syncHostMicListener();
+  return true;
 }
 
 function syncHostMicListener() {
@@ -692,13 +818,15 @@ function subscribeFavorites(uid) {
 }
 
 async function addSongToQueue(track, { playNext = false } = {}) {
-  if (!appState.user) {
-    promptSignInThen('queue', () => addSongToQueue(track, { playNext }));
-    return;
+  if (!appState.user || !appState.roomData) {
+    if (!isMember()) {
+      promptSignInThen('queue', () => addSongToQueue(track, { playNext }));
+      return;
+    }
   }
   const user = appState.user;
 
-  let roomCode = appState.roomCode;
+  let roomCode = appState.roomData ? appState.roomCode : '';
   if (!roomCode) {
     roomCode = await ensureHostRoom();
     if (!roomCode) return;
@@ -722,7 +850,7 @@ async function addSongToQueue(track, { playNext = false } = {}) {
         track.thumbnail || `https://i.ytimg.com/vi/${track.videoId}/hqdefault.jpg`
       ).slice(0, 300),
       addedByUid: user.uid,
-      addedByName: String(user.displayName || 'Singer').slice(0, 80),
+      addedByName: singerName().slice(0, 80),
       order: orderVal,
       status: 'queued',
       createdAt: new Date().toISOString(),
@@ -776,9 +904,8 @@ async function reorderQueueItems(fromIndex, toIndex) {
 }
 
 async function clearQueue() {
-  if (!appState.queue.length) return;
-  const user = await requireAuthForAction();
-  if (!user) return;
+  const user = appState.user;
+  if (!appState.queue.length || !user) return;
   const isOwner = appState.roomData?.ownerId === user.uid;
   const deletable = appState.queue.filter(
     (item) => isOwner || item.addedByUid === user.uid
@@ -799,7 +926,7 @@ async function clearQueue() {
 
 async function saveTrackToFavorites(track) {
   if (!track?.videoId) return;
-  if (!appState.user) {
+  if (!isMember()) {
     promptSignInThen('favorite', () => saveTrackToFavorites(track));
     return;
   }
@@ -891,15 +1018,27 @@ function initMainYouTubePlayer() {
         if (appState.pendingYtVideoId) {
           const vid = appState.pendingYtVideoId;
           appState.pendingYtVideoId = null;
-          appState.ytPlayer.loadVideoById(vid);
+          if (appState.waitingForAi) appState.ytPlayer.cueVideoById(vid);
+          else appState.ytPlayer.loadVideoById(vid);
         }
       },
       onStateChange: (e) => {
         // 0 = ended, 1 = playing, 2 = paused
-        if (e.data === 1) appState.isPlaying = true;
+        if (e.data === 1) {
+          appState.isPlaying = true;
+          setWaitingForAi(false); // pressing play on the video itself also starts it
+        }
         if (e.data === 2) appState.isPlaying = false;
         if (e.data === 0 && !appState.companionConnected) {
-          playNextFromQueue();
+          if (appState.queue.length) {
+            playNextFromQueue();
+          } else {
+            // Idle stage: the next song anyone adds starts by itself
+            appState.currentTrack = null;
+            appState.isPlaying = false;
+            stopAiTrack();
+            updateRoomNowPlaying(null);
+          }
         }
       },
       onError: () => {
@@ -1017,10 +1156,9 @@ function pushParamsToExtension(partial) {
 
 function updateCompanionBadges() {
   if (appState.aiHelperConnected) {
-    const dev = (appState.aiHelperInfo?.device || 'cpu').toUpperCase();
-    dom.toolsAiBadge.textContent = `✓ เชื่อมต่อแล้ว (${dev})`;
+    dom.toolsAiBadge.textContent = '✓ พร้อมใช้งาน';
     dom.toolsAiBadge.classList.add('active');
-    dom.btnConnectAi.textContent = `AI 99% พร้อม (${dev})`;
+    dom.btnConnectAi.textContent = aiReady() ? 'AI ตัดเสียงร้องพร้อม' : 'ลงชื่อเข้าใช้เพื่อใช้ AI';
     dom.btnConnectAi.classList.remove('btn-primary');
     dom.btnConnectAi.classList.add('btn-emerald');
   } else {
@@ -1043,8 +1181,13 @@ function updateCompanionBadges() {
   }
 }
 
-async function connectLocalAiHelper(silent = false) {
-  const res = await probeAiHelper(silent ? 1400 : 2500);
+/** The server separates songs for members; a helper on this computer serves anyone. */
+function aiReady() {
+  return appState.aiHelperConnected && (appState.aiHelperInfo?.kind === 'local' || isMember());
+}
+
+async function connectAi(silent = false) {
+  const res = await probeAiHelper({ includeLocal: !silent });
   appState.aiHelperConnected = Boolean(res.connected);
   appState.aiHelperInfo = res.connected ? res : null;
   updateCompanionBadges();
@@ -1052,12 +1195,16 @@ async function connectLocalAiHelper(silent = false) {
   if (res.connected) {
     if (!silent) {
       showToast(
-        `เชื่อมต่อ Local AI Helper สำเร็จ (${String(res.device || 'cpu').toUpperCase()} • ${res.model})`,
+        aiReady() ? 'AI ตัดเสียงร้องพร้อมใช้งาน' : 'AI พร้อมแล้ว ลงชื่อเข้าใช้ด้วย Google เพื่อเริ่มใช้',
         'success'
       );
     }
     preQueueNextSongsForAi();
-    if (appState.currentTrack?.videoId && !appState.currentTrack.isLocal) {
+    if (
+      appState.currentTrack?.videoId &&
+      !appState.currentTrack.isLocal &&
+      !audioEngine.getStatus().active
+    ) {
       prepareAiStemsForTrack(appState.currentTrack);
     }
     return true;
@@ -1065,7 +1212,7 @@ async function connectLocalAiHelper(silent = false) {
 
   if (!silent) {
     showToast(
-      'ยังไม่พบ Local AI Helper บนเครื่อง (http://127.0.0.1:8765) — ดูวิธีรันในหน้าต่างตัวช่วยได้เลย',
+      'ระบบตัดเสียงร้องยังไม่พร้อม ลองใหม่อีกครั้ง หรือดูทางเลือกสำรองในหน้าต่างนี้',
       'error'
     );
     dom.companionToolsDialog.showModal();
@@ -1074,7 +1221,7 @@ async function connectLocalAiHelper(silent = false) {
 }
 
 function preQueueNextSongsForAi() {
-  if (!appState.aiHelperConnected || appState.mode !== 'host') return;
+  if (!aiReady() || appState.mode !== 'host' || !isRoomOwner()) return;
   const upcoming = appState.queue.slice(0, 2);
   upcoming.forEach((item) => {
     if (!item?.videoId || appState.aiPreRequested.has(item.videoId)) return;
@@ -1085,125 +1232,112 @@ function preQueueNextSongsForAi() {
   });
 }
 
-function clearAiTrackTimers() {
-  if (appState.aiPollTimer) {
-    clearInterval(appState.aiPollTimer);
-    appState.aiPollTimer = null;
-  }
-  if (appState.aiSyncTimer) {
-    clearInterval(appState.aiSyncTimer);
-    appState.aiSyncTimer = null;
-  }
+function setWaitingForAi(waiting) {
+  appState.waitingForAi = waiting;
+  dom.btnPlayOriginal.classList.toggle('hidden', !waiting);
+}
+
+/** Forget the current AI track, including one that is still being separated. */
+function stopAiTrack() {
+  appState.aiRun += 1;
+  clearInterval(appState.aiSyncTimer);
+  appState.aiSyncTimer = null;
+  audioEngine.stopAiStems();
+  setWaitingForAi(false);
+  dom.aiProgressBanner.classList.add('hidden');
+}
+
+/** Start the held video with its own sound. */
+function playOriginalNow() {
+  if (!appState.waitingForAi) return;
+  setWaitingForAi(false);
+  if (!appState.ytReady) return; // onReady loads and plays the pending video
+  appState.ytPlayer.unMute();
+  appState.ytPlayer.playVideo();
 }
 
 async function prepareAiStemsForTrack(track) {
-  clearAiTrackTimers();
-  audioEngine.stopAiStems();
-  if (appState.ytReady && appState.ytPlayer?.unMute) {
-    try {
-      appState.ytPlayer.unMute();
-    } catch {}
-  }
-
-  if (!appState.aiHelperConnected || !track?.videoId || track.isLocal) {
-    dom.aiProgressBanner.classList.add('hidden');
-    return;
-  }
-
-  const targetVideoId = track.videoId;
-  dom.aiProgressBanner.classList.remove('hidden');
-  dom.aiProgressText.textContent = 'AI Demucs กำลังเตรียมแยกเสียงร้อง 100%...';
-  dom.aiProgressBar.value = 10;
-
-  try {
-    await requestAiSeparate(targetVideoId, true);
-  } catch {
-    dom.aiProgressBanner.classList.add('hidden');
-    return;
-  }
-
-  const pollOnce = async () => {
-    if (appState.currentTrack?.videoId !== targetVideoId) {
-      clearAiTrackTimers();
-      return;
-    }
-    try {
-      const st = await getAiStatus(targetVideoId);
-      dom.aiProgressBar.value = Number(st.progress || 0);
-      dom.aiProgressText.textContent = st.message || 'AI กำลังแยกเสียงร้อง...';
-
-      if (st.status === 'ready') {
-        clearInterval(appState.aiPollTimer);
-        appState.aiPollTimer = null;
-
-        let currentSec = 0;
-        if (appState.ytReady && appState.ytPlayer?.getCurrentTime) {
-          try {
-            currentSec = Number(appState.ytPlayer.getCurrentTime() || 0);
-          } catch {}
-        }
-
-        const { instUrl, vocalUrl } = getAiStemUrls(targetVideoId);
-        // Mute YouTube video on THIS SAME PAGE and play true AI 2-stems locked to video!
-        if (appState.ytReady && appState.ytPlayer?.mute) {
-          try {
-            appState.ytPlayer.mute();
-          } catch {}
-        }
-
-        await audioEngine.loadAiStems(
-          targetVideoId,
-          instUrl,
-          vocalUrl,
-          currentSec,
-          appState.tempo
-        );
-        setVocalLevel(
-          typeof track.preferredVocalLevel === 'number' ? track.preferredVocalLevel : 0
-        );
-
-        dom.aiProgressText.textContent =
-          '✓ AI Demucs ทำงานอยู่ (หน้าเดียว): ดนตรีเต็ม 100% แยกแทร็กเสียงร้องอิสระ';
-        dom.aiProgressBar.value = 100;
-
-        // Keep AI 2-stems tightly synced with the muted YouTube video
-        appState.aiSyncTimer = setInterval(() => {
-          if (appState.currentTrack?.videoId !== targetVideoId) {
-            clearAiTrackTimers();
-            return;
-          }
-          if (appState.ytReady && appState.ytPlayer?.getCurrentTime) {
-            try {
-              const t = Number(appState.ytPlayer.getCurrentTime() || 0);
-              const ytState = appState.ytPlayer.getPlayerState?.();
-              const playing = ytState === 1;
-              audioEngine.syncAiPlayback(t, playing, appState.tempo);
-            } catch {}
-          }
-        }, 350);
-
-        showToast('AI แยกเสียงร้องเสร็จแล้ว! ดนตรีเต็ม 100% ร้องได้เลย', 'success');
-      } else if (st.status === 'error') {
-        clearInterval(appState.aiPollTimer);
-        appState.aiPollTimer = null;
-        dom.aiProgressText.textContent = `AI แยกเสียงไม่สำเร็จ: ${st.error || 'เกิดข้อผิดพลาด'}`;
-      }
-    } catch {
-      // Transient local poll error
-    }
+  const run = ++appState.aiRun;
+  const isCurrent = () => run === appState.aiRun;
+  const showProgress = (st) => {
+    dom.aiProgressBar.value = Number(st.progress || 0);
+    dom.aiProgressText.textContent = st.message || 'AI กำลังแยกเสียงร้อง...';
   };
 
-  await pollOnce();
-  if (appState.currentTrack?.videoId === targetVideoId && audioEngine.sourceType !== 'ai') {
-    appState.aiPollTimer = setInterval(pollOnce, 1200);
+  dom.aiProgressBanner.classList.remove('hidden');
+  showProgress({ progress: 5, message: 'กำลังส่งเพลงให้ AI ตัดเสียงร้อง...' });
+
+  try {
+    let st = await requestAiSeparate(track.videoId, true);
+    let failedPolls = 0;
+    while (isCurrent() && st.status !== 'ready') {
+      if (st.status === 'error') throw new Error(st.error || st.message);
+      showProgress(st);
+      await new Promise((ok) => setTimeout(ok, 1200));
+      if (!isCurrent()) return;
+      try {
+        // 'idle' means the server restarted or dropped the song: ask again
+        st =
+          st.status === 'idle'
+            ? await requestAiSeparate(track.videoId, true)
+            : await getAiStatus(track.videoId);
+        failedPolls = 0;
+      } catch (err) {
+        if (++failedPolls >= 8) throw err;
+      }
+    }
+    if (!isCurrent()) return;
+    await playSeparatedTracks(track, st, isCurrent);
+  } catch (err) {
+    if (!isCurrent()) return;
+    console.warn('AI separation failed:', err);
+    audioEngine.stopAiStems();
+    dom.aiProgressBanner.classList.add('hidden');
+    showToast(`ตัดเสียงร้องเพลงนี้ไม่ได้ เล่นต้นฉบับแทน (${err.message})`, 'error');
+    playOriginalNow();
   }
+}
+
+async function playSeparatedTracks(track, { instUrl, vocalUrl }, isCurrent) {
+  const yt = appState.ytPlayer;
+  const startAt = appState.waitingForAi ? 0 : Number(yt?.getCurrentTime?.() || 0);
+  await audioEngine.loadAiStems(track.videoId, instUrl, vocalUrl, startAt, appState.tempo);
+  if (!isCurrent()) return;
+
+  yt.mute();
+  setVocalLevel(typeof track.preferredVocalLevel === 'number' ? track.preferredVocalLevel : 0);
+  dom.aiProgressBanner.classList.add('hidden');
+
+  const clock = new VideoClock();
+  let correcting = false;
+  const syncOnce = () => {
+    const playing = yt.getPlayerState() === 1;
+    const rate = yt.getPlaybackRate();
+    const at = clock.estimate(yt.getCurrentTime(), performance.now(), playing ? rate : 0);
+    const drift = audioEngine.followVideo(at, playing, appState.tempo);
+    if (!playing) return;
+    const next = chooseVideoRate({
+      tempo: appState.tempo,
+      drift,
+      available: yt.getAvailablePlaybackRates(),
+      correcting,
+    });
+    correcting = next.correcting;
+    if (next.rate !== rate) yt.setPlaybackRate(next.rate);
+  };
+  clearInterval(appState.aiSyncTimer);
+  appState.aiSyncTimer = setInterval(syncOnce, 200);
+
+  if (appState.waitingForAi) {
+    setWaitingForAi(false);
+    yt.playVideo();
+  }
+  showToast('ตัดเสียงร้องเสร็จแล้ว ร้องได้เลย!', 'success');
 }
 
 function startTrackOnStage(track) {
   appState.currentTrack = track;
-  clearAiTrackTimers();
-  audioEngine.stopAiStems();
-  dom.aiProgressBanner.classList.add('hidden');
+  stopAiTrack();
 
   dom.stageEmpty.classList.add('hidden');
   dom.nowPlayingTitle.textContent = track.title || 'Untitled';
@@ -1234,6 +1368,9 @@ function startTrackOnStage(track) {
     setVocalLevel(track.preferredVocalLevel);
   }
 
+  const useAi = aiReady() && !appState.companionConnected;
+  setWaitingForAi(useAi);
+
   if (appState.companionConnected && appState.companionWindow && !appState.companionWindow.closed) {
     sendToCompanion('LOAD_VIDEO', {
       videoId: track.videoId,
@@ -1245,7 +1382,8 @@ function startTrackOnStage(track) {
     try {
       appState.ytPlayer.unMute();
     } catch {}
-    appState.ytPlayer.loadVideoById(track.videoId);
+    if (useAi) appState.ytPlayer.cueVideoById(track.videoId);
+    else appState.ytPlayer.loadVideoById(track.videoId);
     try {
       appState.ytPlayer.setPlaybackRate(appState.tempo);
     } catch {}
@@ -1253,11 +1391,10 @@ function startTrackOnStage(track) {
     appState.pendingYtVideoId = track.videoId;
   }
 
-  appState.isPlaying = true;
+  appState.isPlaying = !useAi;
   updateRoomNowPlaying(track);
 
-  // If Local AI Helper is connected, automatically separate & switch to true 2-stem AI audio!
-  if (appState.aiHelperConnected && !appState.companionConnected) {
+  if (useAi) {
     prepareAiStemsForTrack(track);
     preQueueNextSongsForAi();
   }
@@ -1297,23 +1434,23 @@ function togglePlayPause() {
     return;
   }
 
+  if (appState.waitingForAi) {
+    playOriginalNow();
+    return;
+  }
+
   if (appState.ytReady && appState.ytPlayer) {
     if (appState.isPlaying) {
       appState.ytPlayer.pauseVideo();
-      audioEngine.syncAiPlayback(null, false, appState.tempo);
+      audioEngine.followVideo(0, false, appState.tempo);
     } else {
-      appState.ytPlayer.playVideo();
-      audioEngine.syncAiPlayback(
-        appState.ytPlayer.getCurrentTime?.() || 0,
-        true,
-        appState.tempo
-      );
+      appState.ytPlayer.playVideo(); // the sync timer starts the separated tracks
     }
   }
 }
 
 function replayCurrentTrack() {
-  if (!appState.currentTrack) return;
+  if (!appState.currentTrack || appState.waitingForAi) return;
   if (appState.currentTrack.isLocal) {
     dom.localMediaPlayer.currentTime = 0;
     dom.localMediaPlayer.play();
@@ -1335,6 +1472,7 @@ let lastStandbyWarnTs = 0;
 
 function warnIfDspStandby(openWizard = false) {
   if (audioEngine.getStatus().active) return false;
+  if (aiReady()) return false; // settings apply as soon as the separated song starts
   if (openWizard) {
     if (appState.extInstalled) {
       showToast(
@@ -1465,11 +1603,12 @@ function setTempoRate(rate) {
     dom.localMediaPlayer.playbackRate = clamped;
   } else if (appState.companionConnected) {
     sendToCompanion('SET_RATE', { rate: clamped });
+  } else if (appState.aiSyncTimer) {
+    // The sync timer applies the new tempo to the audio and steers the video
   } else if (appState.ytReady && appState.ytPlayer?.setPlaybackRate) {
     try {
       appState.ytPlayer.setPlaybackRate(clamped);
     } catch {}
-    audioEngine.syncAiPlayback(null, appState.isPlaying, clamped);
   }
 }
 
@@ -1493,7 +1632,7 @@ function setEqValues(low, mid, high, presetName = null) {
 audioEngine.onStateChange = (status) => {
   if (status.active) {
     if (status.sourceType === 'ai') {
-      dom.engineBadge.textContent = 'AI Demucs 99%: แยกเสียงแท้ (หน้าเดียว)';
+      dom.engineBadge.textContent = 'AI ตัดเสียงร้องทำงานอยู่';
     } else if (status.sourceType === 'extension') {
       dom.engineBadge.textContent = 'Chrome Extension: ทำงานหน้าเดียว';
     } else if (status.sourceType === 'tab') {
@@ -1507,7 +1646,7 @@ audioEngine.onStateChange = (status) => {
     dom.btnDisableDsp.classList.remove('hidden');
     dom.dspHintBanner.classList.add('hidden');
   } else {
-    dom.engineBadge.textContent = appState.aiHelperConnected
+    dom.engineBadge.textContent = aiReady()
       ? 'AI พร้อมแยกเสียง (เลือกเพลงเลย)'
       : appState.extInstalled
         ? 'Extension พร้อม (คลิกไอคอน SV)'
@@ -1516,7 +1655,7 @@ audioEngine.onStateChange = (status) => {
     dom.dspControlsGrid.classList.remove('active-dsp');
     dom.btnEnableDsp.classList.remove('hidden');
     dom.btnDisableDsp.classList.add('hidden');
-    dom.dspHintBanner.classList.remove('hidden');
+    dom.dspHintBanner.classList.toggle('hidden', aiReady());
     dom.captureMirrorVideo.classList.add('hidden');
     dom.captureMirrorVideo.srcObject = null;
   }
@@ -1810,43 +1949,60 @@ function renderFavorites() {
 }
 
 // ==================== QR CODE DIALOG ====================
+let publicOrigin = null;
+
+/** Phones cannot open "localhost", so on the server's own screen use its public address. */
+async function getPublicOrigin() {
+  if (!['localhost', '127.0.0.1'].includes(window.location.hostname)) return window.location.origin;
+  publicOrigin ??= fetch('/api/health')
+    .then((r) => r.json())
+    .then((d) => d.publicUrl || window.location.origin)
+    .catch(() => window.location.origin);
+  return publicOrigin;
+}
+
+const roomQrCache = new Map();
+
+function makeRoomQr(code) {
+  if (!roomQrCache.has(code)) {
+    roomQrCache.set(
+      code,
+      (async () => {
+        const url = new URL(await getPublicOrigin());
+        url.searchParams.set('room', code);
+        url.searchParams.set('mode', 'remote');
+        const image = await QRCode.toDataURL(url.toString(), {
+          width: 480,
+          margin: 1,
+          color: { dark: '#0b0c0f', light: '#ffffff' },
+        });
+        return { url: url.toString(), image };
+      })()
+    );
+  }
+  return roomQrCache.get(code);
+}
+
 async function openQrModal() {
-  if (!appState.user) {
+  // Guests may show the QR of the room they are in; opening a room needs an account
+  if (!appState.roomData && !isMember()) {
     promptSignInThen('qr', () => openQrModal());
     return;
   }
-
-  const code = appState.roomCode || (await ensureHostRoom());
+  const code = appState.roomData ? appState.roomCode : await ensureHostRoom();
   if (!code) return;
 
-  const remoteUrl = new URL(window.location.origin);
-  remoteUrl.searchParams.set('room', code);
-  remoteUrl.searchParams.set('mode', 'remote');
-
+  const { url, image } = await makeRoomQr(code);
   dom.dialogRoomCode.textContent = code;
-  dom.dialogRemoteUrl.value = remoteUrl.toString();
-
-  try {
-    dom.qrImage.src = await QRCode.toDataURL(remoteUrl.toString(), {
-      width: 220,
-      margin: 1,
-      color: { dark: '#0b0c0f', light: '#ffffff' },
-    });
-  } catch (err) {
-    console.error('QR generation failed:', err);
-  }
-
-  dom.qrDialog.showModal();
+  dom.dialogRemoteUrl.value = url;
+  dom.qrImage.src = image;
+  if (!dom.qrDialog.open) dom.qrDialog.showModal();
 }
 
 // ==================== MOBILE REMOTE ACTIONS & WIRELESS MIC ====================
 async function triggerRemoteSkip() {
-  if (!appState.user) {
-    promptSignInThen('join', () => triggerRemoteSkip());
-    return;
-  }
   const user = appState.user;
-  if (!appState.roomCode || !appState.roomData) return;
+  if (!user || !appState.roomData) return;
   try {
     await updateDoc(doc(db, 'rooms', appState.roomCode), {
       lastCommand: 'skip',
@@ -1861,12 +2017,8 @@ async function triggerRemoteSkip() {
 }
 
 async function triggerRemoteReplay() {
-  if (!appState.user) {
-    promptSignInThen('join', () => triggerRemoteReplay());
-    return;
-  }
   const user = appState.user;
-  if (!appState.roomCode || !appState.roomData) return;
+  if (!user || !appState.roomData) return;
   try {
     await updateDoc(doc(db, 'rooms', appState.roomCode), {
       lastCommand: 'replay',
@@ -1895,12 +2047,8 @@ async function toggleMobileWirelessMic() {
     return;
   }
 
-  if (!appState.user) {
-    promptSignInThen('mic', () => toggleMobileWirelessMic());
-    return;
-  }
   const user = appState.user;
-  if (!appState.roomCode || !appState.roomData?.ownerId) {
+  if (!user || !appState.roomData?.ownerId) {
     showToast('กรุณาเข้าห้องคาราโอเกะก่อนเปิดไมโครโฟน', 'error');
     return;
   }
@@ -1912,6 +2060,7 @@ async function toggleMobileWirelessMic() {
       roomId: appState.roomCode,
       roomOwnerId: appState.roomData.ownerId,
       user,
+      singerName: singerName(),
       onStateChange: (state) => {
         if (state === 'requesting') {
           dom.mobileMicStatus.textContent = 'กำลังขอสิทธิ์เข้าถึงไมโครโฟน...';
@@ -1944,6 +2093,12 @@ async function toggleMobileWirelessMic() {
   }
 }
 
+function openJoinDialog() {
+  dom.joinRoomInput.value = '';
+  dom.joinRoomName.value = appState.nickname || appState.user?.displayName || '';
+  dom.joinRoomDialog.showModal();
+}
+
 // ==================== EVENT WIRING ====================
 function bindEvents() {
   // Auth button
@@ -1970,27 +2125,22 @@ function bindEvents() {
     }
   });
 
-  // Mobile remote sign-in button
-  document.getElementById('btn-remote-signin').addEventListener('click', async () => {
-    await performGoogleSignInDirect();
+  // Entry points: open a room (Google) or join one (code + nickname)
+  document.getElementById('btn-welcome-host').addEventListener('click', performGoogleSignInDirect);
+  document.getElementById('btn-welcome-join').addEventListener('click', openJoinDialog);
+  dom.guestJoinForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    joinRoomAsGuest(dom.guestJoinCode.value, dom.guestJoinName.value);
   });
+  dom.btnPlayOriginal.addEventListener('click', playOriginalNow);
+  dom.roomCardQr.addEventListener('click', openQrModal);
 
   // QR & Room buttons
   dom.btnOpenQr.addEventListener('click', openQrModal);
   document.getElementById('btn-room-qr-inline').addEventListener('click', openQrModal);
-  document.getElementById('btn-new-room').addEventListener('click', async () => {
-    if (!appState.user) {
-      promptSignInThen('qr', async () => {
-        appState.roomCode = '';
-        appState.roomData = null;
-        await ensureHostRoom();
-      });
-      return;
-    }
-    appState.roomCode = '';
-    appState.roomData = null;
-    await ensureHostRoom();
-  });
+  document
+    .getElementById('btn-new-room')
+    .addEventListener('click', () => ensureHostRoom({ fresh: true }));
 
   document.getElementById('btn-copy-remote-url').addEventListener('click', async () => {
     try {
@@ -2002,38 +2152,21 @@ function bindEvents() {
   });
 
   // Join room modal
-  dom.btnJoinRoomOpen.addEventListener('click', () => {
-    dom.joinRoomInput.value = '';
-    dom.joinRoomDialog.showModal();
-  });
+  dom.btnJoinRoomOpen.addEventListener('click', openJoinDialog);
   document.getElementById('btn-cancel-join').addEventListener('click', () => {
     dom.joinRoomDialog.close();
   });
-  dom.joinRoomForm.addEventListener('submit', async (e) => {
+  dom.joinRoomForm.addEventListener('submit', (e) => {
     e.preventDefault();
-    const code = dom.joinRoomInput.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-    if (code.length !== 6) {
-      showToast('กรุณากรอกรหัสห้อง 6 หลัก', 'error');
-      return;
-    }
     dom.joinRoomDialog.close();
-    if (!appState.user) {
-      promptSignInThen('join', async () => {
-        appState.mode = 'remote';
-        await attachToRoom(code);
-        updateViewMode();
-      });
-      return;
-    }
-    appState.mode = 'remote';
-    await attachToRoom(code);
-    updateViewMode();
+    joinRoomAsGuest(dom.joinRoomInput.value, dom.joinRoomName.value);
   });
 
   // Toggle Host / Remote view
   dom.btnToggleView.addEventListener('click', () => {
     appState.mode = appState.mode === 'host' ? 'remote' : 'host';
     updateViewMode();
+    lookForAi();
   });
 
   // Transport controls
@@ -2045,10 +2178,6 @@ function bindEvents() {
       showToast('เลือกเพลงจาก YouTube ก่อนบันทึกเพลงโปรด');
       return;
     }
-    if (!appState.user) {
-      promptSignInThen('favorite', () => saveTrackToFavorites(appState.currentTrack));
-      return;
-    }
     saveTrackToFavorites(appState.currentTrack);
   });
   document.getElementById('btn-open-tv-stage').addEventListener('click', () => {
@@ -2056,13 +2185,13 @@ function bindEvents() {
   });
 
   // Local AI Helper & Companion Tools Guide
-  dom.btnConnectAi.addEventListener('click', () => connectLocalAiHelper(false));
+  dom.btnConnectAi.addEventListener('click', () => connectAi(false));
   document.getElementById('btn-open-tools-guide').addEventListener('click', () => {
     updateCompanionBadges();
     dom.companionToolsDialog.showModal();
   });
   document.getElementById('btn-tools-probe-ai').addEventListener('click', async () => {
-    const ok = await connectLocalAiHelper(false);
+    const ok = await connectAi(false);
     if (ok && dom.companionToolsDialog.open) {
       dom.companionToolsDialog.close();
     }
@@ -2078,12 +2207,11 @@ function bindEvents() {
     runDspStep2Capture();
   });
   dom.btnDisableDsp.addEventListener('click', () => {
-    clearAiTrackTimers();
+    stopAiTrack();
     if (appState.extCapturing && extBridge) {
       extBridge.stopCapture();
     }
     audioEngine.deactivate();
-    dom.aiProgressBanner.classList.add('hidden');
     if (appState.ytReady && appState.ytPlayer?.unMute) {
       try {
         appState.ytPlayer.unMute();
@@ -2303,11 +2431,12 @@ if (appState.mode === 'host') {
     }
   });
 
-  // Silent background probe for Local AI Helper (127.0.0.1:8765)
-  connectLocalAiHelper(true);
 }
 
-// If opened directly via QR link on mobile without signing in yet, gently prompt
-if (appState.mode === 'remote' && appState.roomCode) {
-  dom.remoteNowSub.textContent = 'แตะ Sign in with Google เพื่อซิงก์คิวเพลงและไมโครโฟนไร้สาย';
+setAiTokenProvider(getMemberToken);
+function lookForAi() {
+  if (appState.mode === 'host' && !appState.aiHelperConnected) connectAi(true);
 }
+lookForAi();
+// The server may still be starting, or come back after an update
+setInterval(lookForAi, 60_000);

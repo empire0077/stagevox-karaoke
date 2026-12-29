@@ -3,15 +3,25 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
+  signInAnonymously,
+  signInWithCredential,
+  getAdditionalUserInfo,
+  connectAuthEmulator,
   signOut,
   onAuthStateChanged,
 } from 'firebase/auth';
-import { getFirestore } from 'firebase/firestore';
+import { getFirestore, connectFirestoreEmulator } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+
+// Automated browser tests only; removed from normal builds
+if (import.meta.env.VITE_USE_EMULATORS) {
+  connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+  connectFirestoreEmulator(db, '127.0.0.1', 8085);
+}
 
 export const OperationType = {
   CREATE: 'create',
@@ -63,7 +73,7 @@ export function isEmbeddedPreview() {
 
 export async function signInWithGoogle() {
   const standaloneUrl = new URL(window.location.href);
-  if (standaloneUrl.hostname === '127.0.0.1') {
+  if (standaloneUrl.hostname === '127.0.0.1' && !import.meta.env.VITE_USE_EMULATORS) {
     standaloneUrl.hostname = 'localhost';
     window.location.replace(standaloneUrl.toString());
     return null;
@@ -71,13 +81,21 @@ export async function signInWithGoogle() {
 
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
-  const result = await signInWithPopup(auth, provider);
-  return result.user;
+  const result = import.meta.env.VITE_USE_EMULATORS
+    ? await signInWithCredential(auth, GoogleAuthProvider.credential(window.e2eGoogleAccount))
+    : await signInWithPopup(auth, provider);
+  return { user: result.user, isNewMember: Boolean(getAdditionalUserInfo(result)?.isNewUser) };
 }
 
-export async function ensureSignedIn() {
-  if (auth.currentUser) return auth.currentUser;
-  return signInWithGoogle();
+/** Guests join a room with just a nickname. */
+export async function signInAsGuest() {
+  return auth.currentUser || (await signInAnonymously(auth)).user;
+}
+
+/** Only members (Google accounts) can use the server's vocal separation. */
+export async function getMemberToken() {
+  const u = auth.currentUser;
+  return u && !u.isAnonymous ? u.getIdToken() : null;
 }
 
 export async function signOutUser() {

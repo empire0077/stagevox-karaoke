@@ -2,23 +2,15 @@
 
 Zero-install YouTube Karaoke web application with real-time vocal removal, pitch shifting, 3-band EQ, loudness normalization, QR code mobile queue syncing, wireless phone microphones, **Manifest V3 Chrome Extension** (single-page quick mode), and **Local AI Helper (Meta Demucs)** for studio-grade 99% vocal separation.
 
-🔗 **Live App:** https://stagevox-karaoke-638035331950.asia-east1.run.app
+🔗 **Live App:** https://karaoke.nawapat.tech
 
-## 3 Audio Modes (Choose what fits your setup)
+## How it works
 
-1. **Local AI Helper (`local-ai-helper/`) — 99% Clean Studio Vocal Separation on 1 Single Page**
-   - Uses `yt-dlp` + Meta **Demucs (`htdemucs`)** locally on your computer to separate songs into two true stems (`no_vocals.mp3` + `vocals.mp3`).
-   - Drums, snare, bass, and guitars remain **100% intact** while vocals drop to 0% (or smoothly adjust 0–100% as guide vocals).
-   - Automatically pre-processes the next 2 songs in your karaoke queue in the background while you sing, and caches separated tracks on disk.
-   - See [`local-ai-helper/README.md`](local-ai-helper/README.md) for 1-click setup (`start.bat` / `./start.sh`).
+Hosts open the site in any browser and sign in with Google; they are registered automatically and get a room code and QR. Guests scan the QR (or type the code), enter a nickname, and can queue songs and use their phone as a microphone. **Nothing is installed on hosts' or guests' devices.**
 
-2. **Chrome Extension (`chrome-extension/`) — Instant Single-Page Mode (No Python/AI required)**
-   - Manifest V3 extension using `chrome.tabCapture` + Offscreen Document running our 1024-pt STFT Vocal Remover, Pitch Shifter, 3-Band EQ, and Loudness Normalizer on the exact same page (no 2nd tab, no Share dialog).
-   - Syncs automatically with all sliders on the StageVox web page, and also works standalone on `youtube.com`.
-   - See [`chrome-extension/README.md`](chrome-extension/README.md) for `chrome://extensions` Load Unpacked instructions.
+A Mac mini runs the web server and the AI vocal separation (`yt-dlp` + Demucs `htdemucs`) and is published through Cloudflare Tunnel. Setup: [`deploy/mac/README.md`](deploy/mac/README.md).
 
-3. **Zero-Install Web Mode**
-   - Works out of the box in Chrome/Edge with no installation (2-tab audio capture or local MP3/MP4 files).
+Fallbacks when the server has no AI: [`local-ai-helper/`](local-ai-helper/README.md) on the host's own computer, the [`chrome-extension/`](chrome-extension/README.md), or browser tab capture.
 
 ## Core Features
 
@@ -34,3 +26,13 @@ npm start
 ```
 
 Open `http://localhost:8080`.
+
+
+## Tests
+
+```bash
+npm test
+python3 -m pytest local-ai-helper/tests
+```
+
+`npm run test:e2e` drives a host and phones in Chromium. It needs Playwright, the Firebase Auth (9099) and Firestore (8085) emulators for project `asymmetric-density-r5zxv`, and `python test/e2e/fake_helper.py` running.

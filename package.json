@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "test:e2e": "VITE_USE_EMULATORS=1 vite build --outDir dist-e2e --logLevel error && node test/e2e/run.mjs",
     "start": "node server.js",
     "lint:rules": "npx eslint firestore.rules",
     "test": "node --test test/*.test.js"

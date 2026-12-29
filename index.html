@@ -102,6 +102,14 @@
             </div>
           </div>
 
+          <div class="mixer-notice hidden" id="ai-progress-banner">
+            <span id="ai-progress-text">AI Demucs กำลังเตรียมแยกเสียงร้อง...</span>
+            <button type="button" class="btn btn-secondary btn-sm hidden" id="btn-play-original">
+              ร้องกับต้นฉบับเลย
+            </button>
+            <progress id="ai-progress-bar" max="100" value="0" style="width: 140px"></progress>
+          </div>
+
           <div class="transport-bar">
             <div class="now-playing-meta">
               <div class="now-playing-label" id="now-playing-badge">NOW PLAYING</div>
@@ -165,7 +173,7 @@
             </div>
 
             <div class="mixer-actions">
-              <button type="button" class="btn btn-primary btn-sm" id="btn-connect-ai" title="เชื่อมต่อ Local AI Helper (Demucs) บนเครื่องเพื่อตัดเสียงร้องเนียน 99% บนหน้าเดียว">
+              <button type="button" class="btn btn-primary btn-sm" id="btn-connect-ai" title="AI แยกเสียงร้องออกจากดนตรี">
                 เชื่อม AI ตัดเสียง 99%
               </button>
               <button type="button" class="btn btn-emerald btn-sm" id="btn-enable-dsp">
@@ -184,7 +192,7 @@
                 />
               </label>
               <button type="button" class="btn btn-ghost btn-sm" id="btn-open-tools-guide">
-                ติดตั้งตัวช่วยหน้าเดียว
+                ทางเลือกสำรอง
               </button>
             </div>
           </div>
@@ -194,14 +202,9 @@
           </div>
 
           <div class="mixer-body">
-            <div class="mixer-notice hidden" id="ai-progress-banner">
-              <span id="ai-progress-text">AI Demucs กำลังเตรียมแยกเสียงร้อง...</span>
-              <progress id="ai-progress-bar" max="100" value="0" style="width: 140px"></progress>
-            </div>
-
             <div class="mixer-notice" id="dsp-hint-banner">
               <span id="dsp-hint-text">
-                <strong>เลือกโหมดตัดเสียงร้อง:</strong> (1) <strong>AI บนเครื่อง</strong> ตัดเนียน 99% หน้าเดียวดนตรีอยู่ครบ, (2) <strong>Chrome Extension</strong> ตัดเสียงหน้าเดียวทันที, หรือ (3) <strong>ตัดเสียงบนเว็บ</strong> แบบไม่ต้องลงอะไร (2 แท็บ / ไฟล์ MP3-MP4)
+                <strong>AI ตัดเสียงร้องใช้ได้เมื่อลงชื่อเข้าใช้ด้วย Google</strong> ไม่ต้องติดตั้งอะไร ระหว่างนี้ใช้ <strong>ตัดเสียงบนเว็บ</strong> (แชร์เสียงจากแท็บ) หรือเปิดไฟล์ MP3/MP4 ได้
               </span>
               <button type="button" class="btn btn-emerald btn-sm" id="btn-how-dsp">
                 เชื่อมต่อเสียง
@@ -390,6 +393,29 @@
 
       <!-- RIGHT: SEARCH, QUEUE, FAVORITES & ROOM -->
       <aside class="songbook-column" aria-label="ค้นหาเพลงและคิวคาราโอเกะ">
+        <section class="panel room-card" id="room-welcome">
+          <h2>เริ่มร้องคาราโอเกะ</h2>
+          <button type="button" class="btn btn-primary" id="btn-welcome-host">
+            เปิดห้องด้วยบัญชี Google
+          </button>
+          <button type="button" class="btn btn-secondary" id="btn-welcome-join">
+            เข้าห้องเพื่อนด้วยเลขห้อง
+          </button>
+          <p class="brand-sub">
+            ล็อกอินครั้งแรก ระบบสมัครสมาชิกให้อัตโนมัติ แล้วแสดงเลขห้องกับ QR Code ทันที
+          </p>
+        </section>
+
+        <section class="panel room-card room-card-live hidden" id="room-card" aria-label="ห้องของคุณ">
+          <img id="room-card-qr" alt="QR Code เข้าห้อง (แตะเพื่อขยาย)" title="แตะเพื่อขยาย" />
+          <div>
+            <div class="brand-sub">เลขห้อง</div>
+            <div class="room-card-code" id="room-card-code">------</div>
+            <div class="brand-sub">ห้องของ <span id="room-card-host"></span></div>
+            <p class="brand-sub">สแกน QR หรือใส่เลขห้อง แล้วกรอกชื่อเล่นเพื่อเพิ่มเพลงและใช้ไมค์</p>
+          </div>
+        </section>
+
         <section class="panel">
           <div class="search-box">
             <form class="search-form" id="search-form">
@@ -522,15 +548,19 @@
 
     <!-- ==================== MOBILE REMOTE & WIRELESS MIC VIEW ==================== -->
     <main class="remote-shell hidden" id="remote-view">
-      <article class="panel remote-now-card hidden" id="remote-signin-card">
-        <div class="now-playing-label">ต้องลงชื่อเข้าใช้ก่อนใช้งานรีโมต</div>
-        <p style="margin: 0; font-size: 0.9rem; color: var(--text-secondary)">
-          การเข้าร่วมห้องคาราโอเกะ เพิ่ม/จัดคิวเพลง และเชื่อมต่อไมโครโฟนไร้สาย จำเป็นต้องลงชื่อเข้าใช้ด้วย <strong>Google Account</strong> ก่อนครับ
-        </p>
-        <button type="button" class="btn btn-primary" id="btn-remote-signin">
-          เข้าสู่ระบบด้วย Google Account
-        </button>
-      </article>
+      <form class="panel remote-now-card" id="guest-join-form">
+        <h2 style="margin: 0; font-size: 1.15rem">เข้าห้องคาราโอเกะ</h2>
+        <div>
+          <label for="guest-join-code" class="block-label">เลขห้อง</label>
+          <input type="text" id="guest-join-code" class="search-input room-code-input" maxlength="6" placeholder="เช่น KTV82A" autocomplete="off" autocapitalize="characters" required />
+        </div>
+        <div>
+          <label for="guest-join-name" class="block-label">ชื่อเล่น</label>
+          <input type="text" id="guest-join-name" class="search-input" style="width: 100%" maxlength="40" placeholder="ชื่อที่จะแสดงในคิวเพลง" autocomplete="nickname" required />
+        </div>
+        <div class="dialog-error-box hidden" id="guest-join-error" role="alert"></div>
+        <button type="submit" class="btn btn-primary">เข้าห้อง</button>
+      </form>
 
       <article class="panel remote-now-card">
         <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem">
@@ -773,6 +803,12 @@
               autofocus
             />
           </div>
+          <div>
+            <label for="join-room-name" class="block-label" style="display: block; margin-bottom: 0.4rem">
+              ชื่อเล่น
+            </label>
+            <input type="text" id="join-room-name" class="search-input" style="width: 100%" maxlength="40" autocomplete="nickname" required />
+          </div>
 
           <div style="display: flex; justify-content: flex-end; gap: 0.5rem">
             <button type="button" class="btn btn-secondary" id="btn-cancel-join">ยกเลิก</button>
@@ -785,7 +821,7 @@
     <dialog id="companion-tools-dialog" closedby="any" aria-labelledby="tools-dialog-title">
       <div class="dialog-body">
         <div class="dialog-head">
-          <h1 id="tools-dialog-title">ตัวช่วยใช้งานหน้าเดียว (Extension &amp; AI 99%)</h1>
+          <h1 id="tools-dialog-title">ทางเลือกสำรองเมื่อ AI บนเซิร์ฟเวอร์ไม่พร้อม</h1>
           <form method="dialog">
             <button type="submit" class="btn btn-ghost btn-sm" aria-label="ปิดหน้าต่าง">✕</button>
           </form>
@@ -793,7 +829,7 @@
 
         <div class="wizard-step">
           <div class="wizard-step-head">
-            <span>1. Local AI Helper (Demucs) — ตัดเสียงร้องเนียน 99% หน้าเดียว</span>
+            <span>1. รัน AI บนคอมพิวเตอร์เครื่องนี้</span>
             <span class="engine-badge" id="tools-ai-badge">ยังไม่เชื่อมต่อ</span>
           </div>
           <p>
@@ -806,7 +842,7 @@
           </ol>
           <div>
             <button type="button" class="btn btn-primary btn-sm" id="btn-tools-probe-ai">
-              ตรวจหา AI Helper บนเครื่อง (127.0.0.1:8765)
+              ตรวจหา AI อีกครั้ง
             </button>
           </div>
         </div>

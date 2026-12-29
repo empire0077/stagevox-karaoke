@@ -1,0 +1,6 @@
+{
+  "firestore": {
+    "database": "stagevox-karaoke-db",
+    "rules": "firestore.rules"
+  }
+}

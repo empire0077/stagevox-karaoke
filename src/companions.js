@@ -1,61 +1,83 @@
 /**
  * StageVox Companion Connectors:
- *  1. Local AI Helper (http://127.0.0.1:8765 — Demucs + yt-dlp)
+ *  1. AI vocal separation: on the StageVox server (nothing to install), or a
+ *     helper on this computer (http://127.0.0.1:8765) when the server has none
  *  2. StageVox Chrome Extension Bridge (window.postMessage <-> content/bridge.js)
  */
 
-export const AI_HELPER_BASE = 'http://127.0.0.1:8765';
+const SERVER = { kind: 'server', base: '/api/ai' };
+const LOCAL = { kind: 'local', base: 'http://127.0.0.1:8765' };
 
-export async function probeAiHelper(timeoutMs = 1800) {
+let backend = SERVER;
+let getToken = async () => null;
+
+export function setAiTokenProvider(fn) {
+  getToken = fn;
+}
+
+async function probe(candidate, timeoutMs) {
   try {
-    const resp = await fetch(`${AI_HELPER_BASE}/health`, {
+    const resp = await fetch(`${candidate.base}/health`, {
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!resp.ok) return { connected: false };
+    if (!resp.ok) return null;
     const data = await resp.json();
-    if (data?.status === 'ok') {
-      return {
-        connected: true,
-        model: data.model || 'htdemucs',
-        device: data.device || 'cpu',
-        ffmpeg: Boolean(data.ffmpeg),
-        cachedCount: Number(data.cachedCount || 0),
-      };
-    }
-    return { connected: false };
+    if (!data.available && data.status !== 'ok') return null;
+    return {
+      connected: true,
+      kind: candidate.kind,
+      model: data.model || 'htdemucs',
+      device: data.device || 'cpu',
+    };
   } catch {
-    return { connected: false };
+    return null;
   }
 }
 
-export async function requestAiSeparate(videoId, priority = false) {
-  const resp = await fetch(`${AI_HELPER_BASE}/api/separate`, {
+/** Looks on this computer only when asked: browsers show a permission prompt for that. */
+export async function probeAiHelper({ timeoutMs = 2500, includeLocal = false } = {}) {
+  for (const candidate of includeLocal ? [SERVER, LOCAL] : [SERVER]) {
+    const found = await probe(candidate, timeoutMs);
+    if (found) {
+      backend = candidate;
+      return found;
+    }
+  }
+  return { connected: false };
+}
+
+async function callAi(path, init = {}) {
+  const { kind, base } = backend;
+  const headers = { ...init.headers };
+  if (kind === 'server') {
+    const token = await getToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+  }
+  const resp = await fetch(base + (kind === 'local' ? `/api${path}` : path), { ...init, headers });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    const err = new Error(data.error || data.detail || 'ระบบตัดเสียงร้องไม่พร้อมใช้งาน');
+    err.status = resp.status;
+    throw err;
+  }
+  if (kind === 'local' && data.status === 'ready') {
+    data.instUrl = `${base}/api/stems/${data.videoId}/no_vocals.mp3`;
+    data.vocalUrl = `${base}/api/stems/${data.videoId}/vocals.mp3`;
+  }
+  return data;
+}
+
+export function requestAiSeparate(videoId, priority = false) {
+  return callAi('/separate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ videoId, priority }),
   });
-  if (!resp.ok) {
-    throw new Error('ไม่สามารถส่งคำขอแยกเสียงไปยัง AI Helper ได้');
-  }
-  return resp.json();
 }
 
-export async function getAiStatus(videoId) {
-  const resp = await fetch(
-    `${AI_HELPER_BASE}/api/status/${encodeURIComponent(videoId)}`
-  );
-  if (!resp.ok) {
-    throw new Error('ไม่สามารถอ่านสถานะ AI Helper ได้');
-  }
-  return resp.json();
-}
-
-export function getAiStemUrls(videoId) {
-  const id = encodeURIComponent(videoId);
-  return {
-    instUrl: `${AI_HELPER_BASE}/api/stems/${id}/no_vocals.mp3`,
-    vocalUrl: `${AI_HELPER_BASE}/api/stems/${id}/vocals.mp3`,
-  };
+/** Once ready, the result carries instUrl and vocalUrl. */
+export function getAiStatus(videoId) {
+  return callAi(`/status/${encodeURIComponent(videoId)}`);
 }
 
 // ==================== CHROME EXTENSION BRIDGE ====================

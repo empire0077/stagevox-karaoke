@@ -32,7 +32,7 @@ rules_version = '2';
 // - rooms:
 //   * get: authenticated users (join-by-exact-6-char-roomCode)
 //   * list: authenticated room owner or room member (ownerId == uid || uid in memberIds)
-//   * create: authenticated host (ownerId == uid, memberIds == [uid], roomCode == roomId)
+//   * create: Google-signed-in host, not an anonymous guest (ownerId == uid, memberIds == [uid], roomCode == roomId)
 //   * update:
 //       - host (ownerId == uid): playback/title/isActive/lastCommand/updatedAt (immutable owner/code/memberIds)
 //       - joining authenticated user (isActive == true): append own uid to memberIds via .toSet() union + 1
@@ -57,6 +57,12 @@ service cloud.firestore {
   match /databases/{database}/documents {
     function isAuthenticated() {
       return request.auth != null;
+    }
+
+    // Guests join with a nickname through Anonymous Auth; they cannot open rooms
+    function isMember() {
+      return isAuthenticated()
+        && request.auth.token.firebase.sign_in_provider != 'anonymous';
     }
 
     function hasRequiredFields(data, fields) {
@@ -202,7 +208,7 @@ service cloud.firestore {
         && (resource.data.ownerId == request.auth.uid
             || request.auth.uid in resource.data.memberIds);
 
-      allow create: if isAuthenticated()
+      allow create: if isMember()
         && isValidRoom(request.resource.data, roomId)
         && request.resource.data.ownerId == request.auth.uid
         && request.resource.data.memberIds == [request.auth.uid]

@@ -407,6 +407,7 @@ export class StudioAudioEngine {
     this.aiVocalSrc.connect(this.nodes.aiVocalGain);
   }
 
+  /** Loads both tracks, paused. followVideo() starts them. */
   async loadAiStems(videoId, instUrl, vocalUrl, startSeconds = 0, rate = 1.0) {
     await this.ensureContext();
     if (this.sourceNode) {
@@ -452,42 +453,47 @@ export class StudioAudioEngine {
       });
 
     await Promise.all([waitReady(this.aiInstEl), waitReady(this.aiVocalEl)]);
+    if (this.aiVideoId !== videoId) return; // another song was chosen meanwhile
 
     const safeStart = Math.max(0, Number(startSeconds) || 0);
     this.aiInstEl.currentTime = safeStart;
     this.aiVocalEl.currentTime = safeStart;
 
     this.#applyAllParams();
-    await Promise.all([
-      this.aiInstEl.play().catch(() => {}),
-      this.aiVocalEl.play().catch(() => {}),
-    ]);
     this.onStateChange?.(this.getStatus());
   }
 
-  syncAiPlayback(targetSeconds, shouldPlay, rate = 1.0) {
-    if (this.sourceType !== 'ai' || !this.aiInstEl || !this.aiVocalEl) return;
+  /**
+   * Keeps the separated tracks in step with the video. Small differences are
+   * left for the caller to fix by steering the video, because seeking audio is
+   * audible; only a jump (someone dragged the seek bar) moves the audio.
+   * Returns video position minus audio position in seconds.
+   */
+  followVideo(videoSeconds, playing, rate = 1.0) {
+    if (this.sourceType !== 'ai' || !this.aiInstEl || !this.aiVocalEl) return 0;
+    const inst = this.aiInstEl;
+    const vox = this.aiVocalEl;
 
-    if (Math.abs(this.aiInstEl.playbackRate - rate) > 0.01) {
-      this.aiInstEl.playbackRate = rate;
-      this.aiVocalEl.playbackRate = rate;
+    if (Math.abs(inst.playbackRate - rate) > 0.001) {
+      inst.playbackRate = rate;
+      vox.playbackRate = rate;
     }
-
-    if (shouldPlay) {
-      if (this.aiInstEl.paused) this.aiInstEl.play().catch(() => {});
-      if (this.aiVocalEl.paused) this.aiVocalEl.play().catch(() => {});
-      if (typeof targetSeconds === 'number' && !Number.isNaN(targetSeconds)) {
-        const driftInst = Math.abs(this.aiInstEl.currentTime - targetSeconds);
-        const driftVox = Math.abs(this.aiVocalEl.currentTime - targetSeconds);
-        if (driftInst > 0.22 || driftVox > 0.22) {
-          this.aiInstEl.currentTime = targetSeconds;
-          this.aiVocalEl.currentTime = targetSeconds;
-        }
-      }
-    } else {
-      if (!this.aiInstEl.paused) this.aiInstEl.pause();
-      if (!this.aiVocalEl.paused) this.aiVocalEl.pause();
+    if (!playing) {
+      inst.pause();
+      vox.pause();
+      return 0;
     }
+    if (inst.ended) return 0;
+    if (inst.paused || Math.abs(videoSeconds - inst.currentTime) > 1.5) {
+      this.seekAiStems(videoSeconds);
+      inst.play().catch(() => {});
+      vox.play().catch(() => {});
+      return 0;
+    }
+    if (!vox.ended && Math.abs(vox.currentTime - inst.currentTime) > 0.1) {
+      vox.currentTime = inst.currentTime;
+    }
+    return videoSeconds - inst.currentTime;
   }
 
   seekAiStems(seconds) {

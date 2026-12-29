@@ -147,7 +147,11 @@ async function fetchVideoMeta(videoId) {
 }
 
 app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok', service: 'stagevox-karaoke' });
+  res.json({
+    status: 'ok',
+    service: 'stagevox-karaoke',
+    publicUrl: process.env.STAGEVOX_PUBLIC_URL || null,
+  });
 });
 
 app.get('/api/youtube/meta', async (req, res) => {
