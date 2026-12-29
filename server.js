@@ -1,7 +1,12 @@
+import { randomBytes } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ytSearch from 'yt-search';
+import { createAiGateway } from './server/ai-gateway.js';
+import { createTokenVerifier } from './server/auth.js';
+import { rateLimit } from './server/rate-limit.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -10,6 +15,41 @@ const app = express();
 app.use(express.json({ limit: '1mb' }));
 
 const distDir = path.join(__dirname, 'dist');
+
+// Kept on disk so links to songs that are playing survive a restart
+function loadSigningSecret() {
+  const file = path.join(__dirname, 'data', 'signing-secret');
+  try {
+    return readFileSync(file, 'utf8');
+  } catch {
+    const secret = randomBytes(32).toString('hex');
+    try {
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, secret, { mode: 0o600 });
+    } catch (err) {
+      console.warn('Could not save signing secret:', err.message);
+    }
+    return secret;
+  }
+}
+
+const firebaseConfig = JSON.parse(
+  readFileSync(path.join(__dirname, 'firebase-applet-config.json'), 'utf8')
+);
+
+app.use(
+  '/api/ai',
+  createAiGateway({
+    helperBase: process.env.STAGEVOX_HELPER_URL || 'http://127.0.0.1:8765',
+    verifyToken: createTokenVerifier({ projectId: firebaseConfig.projectId }),
+    secret: loadSigningSecret(),
+  })
+);
+
+app.use(
+  '/api/youtube',
+  rateLimit({ limit: 30, windowMs: 60_000, message: 'ค้นหาบ่อยเกินไป กรุณารอสักครู่' })
+);
 
 // Simple in-memory LRU cache for YouTube search results (5-minute TTL)
 const searchCache = new Map();

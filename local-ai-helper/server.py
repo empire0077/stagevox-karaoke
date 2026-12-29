@@ -19,24 +19,28 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import traceback
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import soundfile as sf
-import torch
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+from job_queue import JobQueue, QuotaExceeded, prune_cache
+
 APP_DIR = Path(__file__).resolve().parent
-CACHE_DIR = APP_DIR / "cache"
+CACHE_DIR = Path(os.environ.get("STAGEVOX_CACHE_DIR", APP_DIR / "cache"))
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 MODEL_NAME = os.environ.get("STAGEVOX_DEMUCS_MODEL", "htdemucs")
 PORT = int(os.environ.get("STAGEVOX_HELPER_PORT", "8765"))
+CACHE_MAX_BYTES = int(float(os.environ.get("STAGEVOX_CACHE_MAX_GB", "20")) * 1024**3)
+MAX_SONG_SECONDS = int(os.environ.get("STAGEVOX_MAX_SONG_SECONDS", "900"))
 TARGET_SAMPLE_RATE = 44100
 VIDEO_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{6,20}$")
 
@@ -46,6 +50,8 @@ def detect_device() -> str:
     if override in ("cpu", "cuda") or override.startswith("cuda:"):
         return override
     try:
+        import torch
+
         if torch.cuda.is_available():
             return "cuda"
     except Exception:
@@ -72,11 +78,13 @@ app.add_middleware(
 class SeparateRequest(BaseModel):
     videoId: str
     priority: bool = False
+    # Signed-in account, filled in by the web server. Absent for local use.
+    requester: str | None = None
 
 
 # In-memory job tracker, single-worker priority queue, and lazy reusable model
 jobs: dict[str, dict[str, Any]] = {}
-queue_order: list[str] = []
+waiting = JobQueue()
 queue_event = asyncio.Event()
 
 _separator_lock = threading.Lock()
@@ -133,6 +141,60 @@ def run_cmd(cmd: list[str]) -> None:
         raise RuntimeError(summary[-500:])
 
 
+_ytdlp_upgrade_lock = threading.Lock()
+_ytdlp_last_upgrade = 0.0
+
+
+def upgrade_ytdlp() -> bool:
+    """YouTube changes break old yt-dlp releases; refresh it at most every 6 hours."""
+    global _ytdlp_last_upgrade
+    with _ytdlp_upgrade_lock:
+        if _ytdlp_last_upgrade and time.monotonic() - _ytdlp_last_upgrade < 6 * 3600:
+            return False
+        _ytdlp_last_upgrade = time.monotonic()
+        try:
+            run_cmd([sys.executable, "-m", "pip", "install", "-q", "-U", "yt-dlp[default]"])
+            return True
+        except RuntimeError:
+            return False
+
+
+def download_audio(video_id: str, tmp_path: Path) -> Path:
+    cmd = [
+        sys.executable,
+        "-m",
+        "yt_dlp",
+        "--no-playlist",
+        "--no-warnings",
+        "--js-runtimes",
+        "deno",
+        "--js-runtimes",
+        "node",
+        "--match-filter",
+        f"!is_live & duration <=? {MAX_SONG_SECONDS}",
+        "-f",
+        "bestaudio/best",
+        "-o",
+        str(tmp_path / "raw_audio.%(ext)s"),
+        f"https://www.youtube.com/watch?v={video_id}",
+    ]
+    try:
+        run_cmd(cmd)
+    except RuntimeError:
+        if not upgrade_ytdlp():
+            raise
+        run_cmd(cmd)
+
+    found = [
+        p for p in sorted(tmp_path.glob("raw_audio.*")) if p.suffix not in (".part", ".ytdl")
+    ]
+    if not found:
+        raise RuntimeError(
+            f"ตัดเสียงได้เฉพาะเพลงที่ยาวไม่เกิน {MAX_SONG_SECONDS // 60} นาทีและไม่ใช่ไลฟ์สด"
+        )
+    return found[0]
+
+
 def prevent_clip(audio: np.ndarray) -> np.ndarray:
     """Gently rescale if peak exceeds -0.1 dBFS to prevent digital clipping."""
     peak = float(np.max(np.abs(audio))) if audio.size else 0.0
@@ -171,30 +233,7 @@ def separate_sync(video_id: str) -> None:
             "progress": 15,
             "message": "กำลังดาวน์โหลดเสียงจาก YouTube...",
         }
-        yt_url = f"https://www.youtube.com/watch?v={video_id}"
-        run_cmd(
-            [
-                sys.executable,
-                "-m",
-                "yt_dlp",
-                "--no-playlist",
-                "--no-warnings",
-                "-f",
-                "bestaudio/best",
-                "-o",
-                str(tmp_path / "raw_audio.%(ext)s"),
-                yt_url,
-            ]
-        )
-
-        raw_candidates = [
-            p
-            for p in sorted(tmp_path.glob("raw_audio.*"))
-            if p.suffix not in (".part", ".ytdl")
-        ]
-        if not raw_candidates:
-            raise RuntimeError("yt-dlp ไม่สามารถดาวน์โหลดเสียงของวิดีโอนี้ได้")
-        raw_audio = raw_candidates[0]
+        raw_audio = download_audio(video_id, tmp_path)
 
         # Normalize to exact 44.1 kHz stereo PCM WAV for Demucs (no torchaudio needed)
         run_cmd(
@@ -221,6 +260,8 @@ def separate_sync(video_id: str) -> None:
             "progress": 40,
             "message": f"AI Demucs ({DEVICE.upper()}) กำลังแยกเสียงร้องกับดนตรี...",
         }
+        import torch
+
         separator = get_separator()
         audio_np, sr = sf.read(str(wav_path), dtype="float32", always_2d=True)
         # soundfile returns [time, channels]; Demucs expects [channels, time]
@@ -289,6 +330,8 @@ def separate_sync(video_id: str) -> None:
         )
         inst_tmp.replace(inst_out)
         vox_tmp.replace(vox_out)
+        for removed in prune_cache(CACHE_DIR, CACHE_MAX_BYTES, keep=video_id):
+            jobs.pop(removed, None)
 
     jobs[video_id] = {
         "videoId": video_id,
@@ -301,8 +344,7 @@ def separate_sync(video_id: str) -> None:
 async def worker_loop() -> None:
     while True:
         await queue_event.wait()
-        while queue_order:
-            video_id = queue_order.pop(0)
+        while (video_id := waiting.pop()) is not None:
             if is_cached(video_id):
                 jobs[video_id] = {
                     "videoId": video_id,
@@ -369,15 +411,12 @@ async def request_separate(req: SeparateRequest) -> dict[str, Any]:
     if existing and existing.get("status") in ("downloading", "separating"):
         return existing
 
-    if video_id in queue_order:
-        if req.priority:
-            queue_order.remove(video_id)
-            queue_order.insert(0, video_id)
-    else:
-        if req.priority:
-            queue_order.insert(0, video_id)
-        else:
-            queue_order.append(video_id)
+    try:
+        dropped = waiting.submit(video_id, req.requester, req.priority)
+    except QuotaExceeded as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    for old in dropped:
+        jobs.pop(old, None)
 
     status = {
         "videoId": video_id,
@@ -400,6 +439,9 @@ async def get_status(video_id: str) -> dict[str, Any]:
             "progress": 100,
             "message": "พร้อมเล่น (AI แยกเสียงแล้ว)",
         }
+    position = waiting.position(vid)
+    if position:
+        return {**jobs[vid], "message": f"รอตัดเสียงร้อง ลำดับที่ {position}"}
     return jobs.get(
         vid,
         {
@@ -425,6 +467,7 @@ async def serve_stem(video_id: str, stem: str) -> FileResponse:
     if not target.is_file():
         raise HTTPException(status_code=404, detail="Stem not ready yet")
 
+    os.utime(target.parent)  # mark as recently played so the cache keeps it
     return FileResponse(
         path=target,
         media_type="audio/mpeg",
