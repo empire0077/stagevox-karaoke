@@ -7,12 +7,13 @@ import ytSearch from 'yt-search';
 import { createAiGateway } from './server/ai-gateway.js';
 import { createTokenVerifier } from './server/auth.js';
 import { rateLimit } from './server/rate-limit.js';
+import { securityHeaders } from './server/security-headers.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-app.use(express.json({ limit: '1mb' }));
+app.disable('x-powered-by');
 
 const distDir = path.join(__dirname, 'dist');
 
@@ -36,6 +37,9 @@ function loadSigningSecret() {
 const firebaseConfig = JSON.parse(
   readFileSync(path.join(__dirname, 'firebase-applet-config.json'), 'utf8')
 );
+
+app.use(securityHeaders({ authDomain: firebaseConfig.authDomain }));
+app.use(express.json({ limit: '1mb' }));
 
 app.use(
   '/api/ai',
