@@ -27,10 +27,10 @@ from typing import Any
 import numpy as np
 import soundfile as sf
 from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+from access import restrict_access
 from job_queue import JobQueue, QuotaExceeded, prune_cache
 
 APP_DIR = Path(__file__).resolve().parent
@@ -65,14 +65,7 @@ DEVICE = detect_device()
 
 app = FastAPI(title="StageVox Local AI Helper", version="1.1.0")
 
-# Allow StageVox Cloud Run app, custom .cloud.run domains, and localhost
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-    allow_headers=["*"],
-)
+restrict_access(app)
 
 
 class SeparateRequest(BaseModel):
